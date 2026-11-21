@@ -37,6 +37,12 @@ export const BAND_META: Record<
     tone: "mist",
     blurb: "Deadline passed with no timely manifest. Shipper recovered the escrowed funds.",
   },
+  EVIDENCE_UNAVAILABLE_FAIL_CLOSED: {
+    label: "Evidence unavailable fail-closed",
+    short: "FAIL CLOSED",
+    tone: "coral",
+    blurb: "Live customs or thermal telemetry unavailable or under threshold. Escrow settlement strictly blocked.",
+  },
   AWAITING_TELEMETRY: {
     label: "Awaiting telemetry",
     short: "PENDING",

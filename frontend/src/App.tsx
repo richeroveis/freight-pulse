@@ -38,9 +38,9 @@ import { Header } from "./components/Header";
 import { KpiRow } from "./components/KpiRow";
 import { ShipmentTable } from "./components/ShipmentTable";
 import { ShipmentDetail } from "./components/ShipmentDetail";
-import { Simulator } from "./components/Simulator";
-import { GuardLab } from "./components/GuardLab";
-import { ConsensusDrawer } from "./components/ConsensusDrawer";
+import { ManifestInspector } from "./components/ManifestInspector";
+import { CustodyDesk } from "./components/CustodyDesk";
+import { DisputeEscalationBay } from "./components/DisputeEscalationBay";
 import { WalletPanel } from "./components/WalletPanel";
 import { BandBadge, EmptyState, SectionTitle } from "./components/ui";
 
@@ -163,8 +163,13 @@ export default function App() {
     sound.play("click");
   }
 
-  function openSimulator() {
-    document.getElementById("simulator")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  function inspectTelemetry() {
+    document.getElementById("manifest-inspector")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    sound.play("drawer");
+  }
+
+  function openCustodyDesk() {
+    document.getElementById("custody-desk")?.scrollIntoView({ behavior: "smooth", block: "start" });
     sound.play("drawer");
   }
 
@@ -207,8 +212,8 @@ export default function App() {
                 no owner override and no emergency withdrawal.
               </p>
               <div className="mt-5 flex flex-wrap items-center gap-2">
-                <button type="button" className="btn-primary" onClick={openSimulator}>
-                  <PlayCircle size={14} /> Explore the what-if simulator
+                <button type="button" className="btn-primary" onClick={inspectTelemetry}>
+                  <PlayCircle size={14} /> Dual-Source Telemetry Inspector
                 </button>
                 <a href={EVIDENCE_URL} target="_blank" rel="noreferrer" className="btn">
                   <FileJson size={14} /> On-chain evidence
@@ -289,11 +294,8 @@ export default function App() {
                 shipment={selected}
                 shipments={data.shipments}
                 chainTime={data.chainTime}
-                onOpenConsensus={() => {
-                  setDrawerOpen(true);
-                  sound.play("drawer");
-                }}
-                onSimulate={openSimulator}
+                onInspectManifest={inspectTelemetry}
+                onOpenCustody={openCustodyDesk}
               />
             ) : (
               <EmptyState message="No shipments are available on chain yet." />
@@ -372,12 +374,16 @@ export default function App() {
           </div>
         </div>
 
-        <section id="simulator" className="scroll-mt-24">
-          {selected ? <Simulator shipment={selected} /> : null}
+        <section id="manifest-inspector" className="scroll-mt-24">
+          <ManifestInspector shipment={selected} />
         </section>
 
-        <section id="guards" className="scroll-mt-24">
-          <GuardLab />
+        <section id="custody-desk" className="scroll-mt-24">
+          <CustodyDesk invariants={data.invariants} session={session} onRefresh={refresh} />
+        </section>
+
+        <section id="dispute-bay" className="scroll-mt-24">
+          <DisputeEscalationBay shipment={selected} session={session} onRefresh={refresh} />
         </section>
 
         <section id="evidence" className="panel scroll-mt-24 overflow-hidden">
@@ -497,10 +503,6 @@ export default function App() {
           </span>
         </footer>
       </main>
-
-      {selected ? (
-        <ConsensusDrawer shipment={selected} open={drawerOpen} onClose={() => setDrawerOpen(false)} />
-      ) : null}
     </div>
   );
 }

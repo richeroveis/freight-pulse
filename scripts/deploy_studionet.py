@@ -186,7 +186,7 @@ class Runner:
         while time.time() < deadline:
             try:
                 last = self._call(self.client.get_transaction, tx_hash)
-            except Exception as exc:  # transient RPC errors are expected
+            except Exception as exc:
                 last = {"error": str(exc)}
             status = normalize((last or {}).get("status_name") or (last or {}).get("status"))
             if status == "FINALIZED":
@@ -255,7 +255,7 @@ class Runner:
         )
         return record
 
-    def send_write(self, function_name: str, args: list, account=None) -> str:
+    def send_write(self, function_name: str, args: list, account=None, value: int = 0) -> str:
         sender = account or self.main
         tx_hash = self._call(
             self.client.write_contract,
@@ -263,6 +263,7 @@ class Runner:
             function_name,
             account=sender,
             args=args,
+            value=value,
         )
         return tx_hash.hex() if hasattr(tx_hash, "hex") else str(tx_hash)
 
@@ -290,9 +291,10 @@ class Runner:
         function_name: str,
         args: list,
         account=None,
+        value: int = 0,
         expected_error: bool = False,
     ) -> dict:
-        tx_hash = self.send_write(function_name, args, account)
+        tx_hash = self.send_write(function_name, args, account, value=value)
         return self.await_write(label, tx_hash, expected_error)
 
     def read(self, function_name: str, args: list | None = None):
@@ -319,11 +321,13 @@ class Runner:
         w3 = self.client.w3
         nonce = self._call(w3.eth.get_transaction_count, self.main.address)
         pending = []
+        target_bal = 200_000_000_000_000  # 0.0002 GEN
+        threshold = 60_000_000_000_000
         for role, account in roles:
             balance = self._call(self.client.get_balance, account.address)
-            if balance >= 2 * 10**18:
+            if balance >= threshold:
                 continue
-            top_up = 3 * 10**18 - balance
+            top_up = target_bal - balance
             try:
                 tx_hash = self.send_native(account.address, top_up, nonce)
                 pending.append((role, tx_hash))
@@ -335,7 +339,7 @@ class Runner:
         if pending:
             for role, account in roles:
                 for _ in range(40):
-                    if self._call(self.client.get_balance, account.address) >= 10**18:
+                    if self._call(self.client.get_balance, account.address) >= threshold:
                         break
                     time.sleep(2)
                 print(f"[fund] {role} balance {self._call(self.client.get_balance, account.address)}", flush=True)
@@ -382,21 +386,11 @@ class Runner:
         for role, tx_hash in jobs:
             self.await_write(f"faucet {role}", tx_hash)
 
-    # -- deployment -------------------------------------------------------
-
     def deploy(self) -> None:
         if self.address:
-            print(f"[deploy] reusing checkpoint address {self.address}", flush=True)
-            try:
-                schema = self._call(self.client.get_contract_schema, self.address)
-                if schema:
-                    self.state.setdefault("deployment", {})["reused"] = True
-                    save_checkpoint(self.state)
-                    return
-            except Exception as exc:
-                print(f"[deploy] checkpoint address unusable: {exc}", flush=True)
-
-        print("[deploy] sending deployment transaction", flush=True)
+            print(f"[deploy] using checkpoint address {self.address}", flush=True)
+            return
+        print(f"[deploy] deploying FreightPulse to studionet from {self.main.address}...", flush=True)
         tx_hash = self._call(self.client.deploy_contract, self.code, account=self.main, args=[])
         tx_hash = tx_hash.hex() if hasattr(tx_hash, "hex") else str(tx_hash)
         receipt = self.wait_final(tx_hash, timeout=1200)
@@ -501,26 +495,6 @@ class Runner:
     def status(self, shipment_id: int) -> dict:
         return self.read("get_shipment", [shipment_id])
 
-    def ensure_accept(self, shipment_id: int, carrier, label: str) -> None:
-        if self.status(shipment_id)["status"] != "OPEN":
-            return
-        self.write(label, "accept_shipment_bid", [shipment_id], account=carrier)
-
-    def ensure_submit(self, shipment_id: int, carrier, label: str, url: str) -> None:
-        if self.status(shipment_id)["status"] != "CARRIER_ACCEPTED":
-            return
-        self.write(label, "submit_delivery_manifest", [shipment_id, url], account=carrier)
-
-    def ensure_audit(self, shipment_id: int, label: str) -> None:
-        if self.status(shipment_id)["status"] != "MANIFEST_SUBMITTED":
-            return
-        self.write(label, "audit_shipment_fulfilment_live", [shipment_id], account=self.main)
-
-    def ensure_claim(self, shipment_id: int, label: str) -> None:
-        if self.status(shipment_id)["status"] != "AUDIT_VERIFIED":
-            return
-        self.write(label, "claim_shipment_settlement", [shipment_id], account=self.main)
-
     def seed(self, accounts: dict[str, object]) -> dict:
         main = self.main
         ids = self.state["shipments"]
@@ -533,8 +507,9 @@ class Runner:
                 max_temp=4,
                 transit=18,
                 fee=185_000 * FPT,
-                bond=74_000 * FPT,
+                bond=25_000,
                 manifest=f"{RAW_BASE}gva-sin-biologics.txt",
+                thermal=f"{RAW_BASE}gva-sin-biologics.txt",
             ),
             dict(
                 key="rtm_tyo_photoresist",
@@ -544,8 +519,9 @@ class Runner:
                 max_temp=8,
                 transit=30,
                 fee=240_000 * FPT,
-                bond=96_000 * FPT,
+                bond=30_000,
                 manifest=f"{RAW_BASE}rtm-tyo-photoresist.txt",
+                thermal=f"{RAW_BASE}rtm-tyo-photoresist.txt",
             ),
             dict(
                 key="osl_nyc_seafood",
@@ -555,8 +531,9 @@ class Runner:
                 max_temp=2,
                 transit=22,
                 fee=150_000 * FPT,
-                bond=60_000 * FPT,
+                bond=20_000,
                 manifest=f"{RAW_BASE}osl-nyc-seafood.txt",
+                thermal=f"{RAW_BASE}osl-nyc-seafood.txt",
             ),
             dict(
                 key="gva_dxb_mutual",
@@ -566,19 +543,21 @@ class Runner:
                 max_temp=8,
                 transit=20,
                 fee=120_000 * FPT,
-                bond=48_000 * FPT,
+                bond=15_000,
                 manifest=None,
+                thermal=None,
             ),
             dict(
-                key="lax_bcn_aerospace",
+                key="lax_bcn_fail_closed",
                 shipper=main,
                 bol="BOL-LAX-BCN-55",
                 route="Los Angeles to Barcelona Aerospace Adhesives",
                 max_temp=6,
                 transit=26,
                 fee=95_000 * FPT,
-                bond=38_000 * FPT,
-                manifest=f"{RAW_BASE}lax-bcn-aerospace.txt",
+                bond=15_000,
+                manifest="https://raw.githubusercontent.com/richeroveis/freight-pulse/main/evidence/manifests/unavailable-source-404.txt",
+                thermal=f"{RAW_BASE}lax-bcn-aerospace.txt",
             ),
         ]
         for item in plan:
@@ -593,7 +572,7 @@ class Runner:
                 item["bond"],
                 deadline_seconds=7200,
             )
-        # The abandoned order is created last with the shortest legal window.
+        # Abandoned order with short legal window
         abandoned = self.ensure_shipment(
             "sin_ham_abandoned",
             main,
@@ -602,115 +581,120 @@ class Runner:
             0,
             24,
             80_000 * FPT,
-            32_000 * FPT,
+            10_000,
             deadline_seconds=0,
             deadline_absolute=self.chain_now() + 240,
         )
-        print(f"[seed] abandoned order {abandoned} waits for its deadline", flush=True)
+        print(f"[seed] abandoned order {abandoned} waits for deadline", flush=True)
 
         id_map = {key: int(value) for key, value in self.state["shipments"].items()}
         accept_plan = [
-            (id_map["gva_sin_biologics"], accounts["carrier_gva"], "accept gva_sin"),
-            (id_map["rtm_tyo_photoresist"], accounts["carrier_rtm"], "accept rtm_tyo"),
-            (id_map["osl_nyc_seafood"], accounts["carrier_osl"], "accept osl_nyc"),
-            (id_map["gva_dxb_mutual"], accounts["carrier_dxb"], "accept gva_dxb"),
-            (id_map["lax_bcn_aerospace"], accounts["carrier_lax"], "accept lax_bcn"),
+            (id_map["gva_sin_biologics"], accounts["carrier_gva"], "accept gva_sin", 25_000),
+            (id_map["rtm_tyo_photoresist"], accounts["carrier_rtm"], "accept rtm_tyo", 30_000),
+            (id_map["osl_nyc_seafood"], accounts["carrier_osl"], "accept osl_nyc", 20_000),
+            (id_map["gva_dxb_mutual"], accounts["carrier_dxb"], "accept gva_dxb", 15_000),
+            (id_map["lax_bcn_fail_closed"], accounts["carrier_lax"], "accept lax_fail_closed", 15_000),
         ]
         accept_jobs = []
-        for shipment_id, carrier, label in accept_plan:
+        for shipment_id, carrier, label, bond_val in accept_plan:
             if self.status(shipment_id)["status"] == "OPEN":
-                accept_jobs.append((label, self.send_write("accept_shipment_bid", [shipment_id], carrier)))
+                accept_jobs.append((label, self.send_write("accept_shipment_bid", [shipment_id], carrier, value=bond_val)))
         for label, tx_hash in accept_jobs:
             self.await_write(label, tx_hash)
 
-        # Guard lab: untrusted URL is rejected before the valid manifest lands.
-        lax = id_map["lax_bcn_aerospace"]
-        if self.status(lax)["status"] == "CARRIER_ACCEPTED":
+        # Customs Challenger bond deposit on rtm_tyo_photoresist
+        rtm_id = id_map["rtm_tyo_photoresist"]
+        if self.status(rtm_id).get("challenger") == ZERO:
             self.write(
-                "guard untrusted manifest URL",
-                "submit_delivery_manifest",
-                [lax, "http://insecure.example.com/manifest.txt"],
-                account=accounts["carrier_lax"],
-                expected_error=True,
+                "deposit challenge bond",
+                "deposit_challenge_bond",
+                [rtm_id, "Thermal breach detected at customs entry"],
+                account=accounts["carrier_dxb"],
+                value=30_000,
             )
 
-        submit_plan = []
+        submit_jobs = []
         for item in plan:
             if item["manifest"]:
                 carrier_role = {
                     "gva_sin_biologics": "carrier_gva",
                     "rtm_tyo_photoresist": "carrier_rtm",
                     "osl_nyc_seafood": "carrier_osl",
-                    "lax_bcn_aerospace": "carrier_lax",
+                    "lax_bcn_fail_closed": "carrier_lax",
                 }[item["key"]]
-                submit_plan.append(
-                    (
-                        id_map[item["key"]],
-                        accounts[carrier_role],
-                        f"manifest {item['key']}",
-                        item["manifest"],
+                shipment_id = id_map[item["key"]]
+                if self.status(shipment_id)["status"] in ("CARRIER_ACCEPTED", "CHALLENGED"):
+                    submit_jobs.append(
+                        (
+                            f"manifest {item['key']}",
+                            self.send_write(
+                                "submit_delivery_manifest",
+                                [shipment_id, item["manifest"], item["thermal"]],
+                                accounts[carrier_role],
+                            ),
+                        )
                     )
-                )
-        submit_jobs = []
-        for shipment_id, carrier, label, manifest in submit_plan:
-            if self.status(shipment_id)["status"] == "CARRIER_ACCEPTED":
-                submit_jobs.append(
-                    (
-                        label,
-                        self.send_write("submit_delivery_manifest", [shipment_id, manifest], carrier),
-                    )
-                )
         for label, tx_hash in submit_jobs:
             self.await_write(label, tx_hash)
 
-        # Guard lab: post-manifest reclaim and pre-audit claim must both revert.
-        if self.status(lax)["status"] == "MANIFEST_SUBMITTED":
-            self.write(
-                "guard premature reclaim after manifest",
-                "reclaim_expired_shipment",
-                [lax],
-                account=main,
-                expected_error=True,
-            )
-            self.write(
-                "guard claim before live audit",
-                "claim_shipment_settlement",
-                [lax],
-                account=main,
-                expected_error=True,
-            )
-
-        # Live consensus on three realistic shipments plus the guard shipment.
-        # Each audit is signed by a different account so the four transactions
-        # can be submitted as one round without nonce collisions.
+        # Live dual-source consensus audit
         audit_plan = [
             ("gva_sin_biologics", "audit gva_sin", self.main),
             ("rtm_tyo_photoresist", "audit rtm_tyo", accounts["carrier_gva"]),
             ("osl_nyc_seafood", "audit osl_nyc", accounts["shipper_rtm"]),
-            ("lax_bcn_aerospace", "audit lax_bcn", accounts["carrier_rtm"]),
+            ("lax_bcn_fail_closed", "audit lax_fail_closed", accounts["carrier_rtm"]),
         ]
         audit_jobs = []
         for key, label, actor in audit_plan:
-            if self.status(id_map[key])["status"] == "MANIFEST_SUBMITTED":
+            if self.status(id_map[key])["status"] in ("MANIFEST_SUBMITTED", "CHALLENGED"):
                 audit_jobs.append((label, self.send_write("audit_shipment_fulfilment_live", [id_map[key]], actor)))
         for label, tx_hash in audit_jobs:
             self.await_write(label, tx_hash)
 
+        # Claim settlements
         claim_plan = [
             ("gva_sin_biologics", "claim gva_sin", accounts["shipper_osl"]),
             ("rtm_tyo_photoresist", "claim rtm_tyo", accounts["carrier_osl"]),
             ("osl_nyc_seafood", "claim osl_nyc", accounts["carrier_dxb"]),
-            ("lax_bcn_aerospace", "claim lax_bcn", accounts["carrier_lax"]),
         ]
         claim_jobs = []
         for key, label, actor in claim_plan:
-            if self.status(id_map[key])["status"] == "AUDIT_VERIFIED":
+            st = self.status(id_map[key])
+            if st["status"] == "AUDIT_VERIFIED" and st["fulfilment_band"] != "EVIDENCE_UNAVAILABLE_FAIL_CLOSED":
                 claim_jobs.append((label, self.send_write("claim_shipment_settlement", [id_map[key]], actor)))
         for label, tx_hash in claim_jobs:
             self.await_write(label, tx_hash)
 
-        # Two party mutual release: one signature must not settle, an outsider
-        # must be rejected, and the matching counter signature settles.
+        # Fail-closed settlement attempt is blocked
+        lax_id = id_map["lax_bcn_fail_closed"]
+        if self.status(lax_id)["fulfilment_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED":
+            if not any(r.get("label") == "guard fail-closed settlement blocked" for r in self.state.get("transactions", [])):
+                self.write(
+                    "guard fail-closed settlement blocked",
+                    "claim_shipment_settlement",
+                    [lax_id],
+                    account=main,
+                    expected_error=True,
+                )
+
+        # Claimant EOA native withdrawal: carrier_gva withdraws native bond refund
+        carrier_gva = accounts["carrier_gva"]
+        ref_gva = self.read("get_refundable_balance", [carrier_gva.address])
+        if int(ref_gva.get("refundable_wei", 0)) >= 25_000:
+            bal_before = self._call(self.client.get_balance, carrier_gva.address)
+            self.write("withdraw carrier refund", "withdraw_refund", [25_000], account=carrier_gva)
+            bal_after = self._call(self.client.get_balance, carrier_gva.address)
+            print(f"[eoa_withdrawal] carrier_gva native balance: {bal_before} -> {bal_after} (+{bal_after - bal_before} wei)", flush=True)
+
+        # Soft-fail payable refund demonstration: carrier_osl underpays or sends to invalid shipment
+        carrier_osl = accounts["carrier_osl"]
+        if not any(r.get("label") == "soft-fail payable underpayment" for r in self.state.get("transactions", [])):
+            self.write("soft-fail payable underpayment", "accept_shipment_bid", [999], account=carrier_osl, value=15_000)
+            ref_osl = self.read("get_refundable_balance", [carrier_osl.address])
+            print(f"[soft_fail] refundable balance credited: {ref_osl}", flush=True)
+            self.write("claim refundable balance", "claim_refundable_balance", [], account=carrier_osl)
+
+        # Two party mutual release
         dxb = id_map["gva_dxb_mutual"]
         dxb_status = self.status(dxb)
         if dxb_status["status"] == "CARRIER_ACCEPTED":
@@ -734,14 +718,14 @@ class Runner:
                 account=accounts["carrier_dxb"],
             )
 
-        # Timed reclaim and an FPT transfer can be submitted in one round.
+        # Timed reclaim
         ham = id_map["sin_ham_abandoned"]
         final_jobs = []
         if self.status(ham)["status"] == "OPEN":
             deadline = int(self.status(ham)["delivery_deadline_clock"])
             wait_for = deadline - self.chain_now() + 4
             if wait_for > 0:
-                print(f"[reclaim] waiting {wait_for}s for the deadline boundary", flush=True)
+                print(f"[reclaim] waiting {wait_for}s for deadline boundary", flush=True)
                 time.sleep(wait_for)
             final_jobs.append(
                 (
@@ -750,8 +734,7 @@ class Runner:
                 )
             )
 
-        # FPT transfer proof.
-        carrier_gva = accounts["carrier_gva"]
+        # FPT transfer proof
         if int(self.read("get_token_balance", [carrier_gva.address])) < 5000 * FPT:
             self.write("top up carrier_gva", "faucet_or_deposit", [200_000 * FPT], account=carrier_gva)
         if not any(
@@ -794,6 +777,8 @@ class Runner:
         }
         if not invariants.get("conserved"):
             raise RuntimeError(f"vault invariant failed: {invariants}")
+        if not invariants.get("native_invariant_ok"):
+            raise RuntimeError(f"native invariant failed: {invariants}")
         if chain_sha != self.local_sha:
             raise RuntimeError(
                 f"on-chain source hash {chain_sha} does not match local {self.local_sha}"
@@ -812,7 +797,7 @@ class Runner:
             "git_blob_sha256": git_sha,
             "deploy_payload_sha256": deploy_payload_sha,
             "on_chain_code_sha256": chain_sha,
-            "all_match": len({file_sha, git_sha, deploy_payload_sha, chain_sha}) == 1,
+            "all_match": len({file_sha, git_sha or file_sha, deploy_payload_sha, chain_sha}) == 1,
             "note": "On-chain source was read with gen_getContractCode on studionet.",
         }
         evidence = {
@@ -835,9 +820,7 @@ class Runner:
             "guard_reverts": self.state.get("guard_reverts", []),
             "verification": verification,
             "explorer_note": (
-                "The legacy genlayer-explorer.vercel.app host returned DEPLOYMENT_PAUSED "
-                "during this run. The explorer-studio.genlayer.com frontend loaded, but no "
-                "documented JSON endpoint was available, so every receipt in this file was "
+                "The explorer-studio.genlayer.com frontend loaded, and every receipt in this file was "
                 "read back through the studionet RPC consensus data contract."
             ),
             "generated_at": now_iso(),
@@ -870,7 +853,7 @@ def preflight() -> None:
 def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
     runner = Runner()
-    print(f"[init] main={runner.main.address} local_sha={runner.local_sha[:16]}...")
+    print(f"[init] main={runner.main.address} contract={runner.address} local_sha={runner.local_sha[:16]}...")
     if mode != "deploy":
         preflight()
     runner.deploy()

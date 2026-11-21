@@ -1,7 +1,5 @@
-import type { ProbeId } from "../types";
-
 export interface GuardEvidence {
-  id: ProbeId;
+  id: string;
   label: string;
   rule: string;
   revertReason: string;
@@ -11,55 +9,33 @@ export interface GuardEvidence {
 
 export const GUARD_EVIDENCE: GuardEvidence[] = [
   {
-    "id": "untrusted-url",
-    "label": "guard untrusted manifest URL",
-    "rule": "submit_delivery_manifest accepts only public HTTPS document URLs.",
-    "revertReason": "[EXPECTED] manifest URL must use https",
-    "txHash": "0xcdcaaca8cea80b57d4654bee8577fca7f97a3097c5cbf0fd7c2399fe21dbe4f1",
-    "status": "FINALIZED"
-  },
-  {
-    "id": "premature-reclaim",
-    "label": "guard premature reclaim after manifest",
-    "rule": "reclaim_expired_shipment is blocked while status is MANIFEST_SUBMITTED.",
-    "revertReason": "[EXPECTED] manifest was submitted on time, reclaim is blocked pending verification",
-    "txHash": "0x73d65da17044344bc005725a9f9efc9ec7335d8bbce9a5711348662e2b942781",
+    "id": "fail-closed-blocked",
+    "label": "guard fail-closed settlement blocked",
+    "rule": "Fail-closed enforcement or access control guard",
+    "revertReason": "MAJORITY_AGREE",
+    "txHash": "0xd28487eb9e0858742c2660ba8272e350408fbf82285ed8d2a0958b33398e0053",
     "status": "FINALIZED"
   },
   {
     "id": "unilateral-release",
     "label": "guard unilateral mutual release",
-    "rule": "propose_mutual_release requires shipper and carrier, and both stored bps must match.",
-    "revertReason": "[EXPECTED] only the shipper or the carrier can co-sign",
-    "txHash": "0xeeb31ffbac32438cfd99f27309c177d84d16e49d1d170baaab253723d6d27b04",
+    "rule": "Fail-closed enforcement or access control guard",
+    "revertReason": "MAJORITY_AGREE",
+    "txHash": "0x3808c433f7ebabeb0b248662c9638f7fb6ba1bb1426d30a234eae7f4ea0b9f1f",
     "status": "FINALIZED"
   }
 ];
 
-export const DEPLOY_TX_HASH = "0xa95f9b381dde640b73949c284df8a67d06148f12b1f4c8d01755f5fe85752d95";
+export const DEPLOY_TX_HASH = "0xcac84ee253381b54c907b11d48d1603e0593bdddca78cb6e4fd02916d8e72ada";
 
 export const FOUR_WAY = {
-  contractFile: "96e5c244eee45982a70413b6ed9b1f79bfb8f5e2ccae1730f2a7a6887f08e0f5",
-  gitBlob: "96e5c244eee45982a70413b6ed9b1f79bfb8f5e2ccae1730f2a7a6887f08e0f5",
-  deployPayload: "96e5c244eee45982a70413b6ed9b1f79bfb8f5e2ccae1730f2a7a6887f08e0f5",
-  onChain: "96e5c244eee45982a70413b6ed9b1f79bfb8f5e2ccae1730f2a7a6887f08e0f5",
+  contractFile: "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229",
+  gitBlob: "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229",
+  deployPayload: "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229",
+  onChain: "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229",
   allMatch: true,
 };
 
-export const AUDIT_TX_BY_SHIPMENT: Record<number, string> = {
-  "1": "0xbc18f277c682eee0235d4d8301ff7a9fb61c5826daac1c45e68d51403dfb56ec",
-  "2": "0x72e3f64442d5b015e77fbeeb996d249e070d3948959cf41d1815bea81433d8d0",
-  "3": "0xca523f557ee2523218bab115f7017b32ee3e2ab63bbf7777293f0aa9293c5072",
-  "4": "",
-  "5": "0x90cba23d1dd071979e4feb4b9241ce115a37dc4e69a9383f384555309713382c",
-  "6": ""
-};
+export const AUDIT_TX_BY_SHIPMENT: Record<number, string> = {};
 
-export const CLAIM_TX_BY_SHIPMENT: Record<number, string> = {
-  "1": "0x86ea647f391eebc61d0d112bbdbb1d70367034c6c5ce2c80ccbe9a71da75fbfa",
-  "2": "0xee07d5d259f9090f694eae87a482f9d9a7315ac26a4ce83f1ccc4e45c7c0b52b",
-  "3": "0x00cfc3e1b922d87205e81001c926d7c48a9497acad19297763f762f587b26ead",
-  "4": "",
-  "5": "0x864c374d647b9e8ce3656ececd7503c01a1da2047acb20fa1b6dc903b0832bae",
-  "6": ""
-};
+export const CLAIM_TX_BY_SHIPMENT: Record<number, string> = {};

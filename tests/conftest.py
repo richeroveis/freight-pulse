@@ -32,10 +32,6 @@ if sys.platform == "win32":  # pragma: no cover - exercised only on Windows
 
 
 FPT = 10**6
-# Pinned GenVM release used by direct mode. v0.2.16 publishes the
-# genvm-universal.tar.xz bundle that contains the runner hash pinned in the
-# contract header. Override with GENLAYER_DIRECT_SDK_VERSION if a newer release
-# republishes the universal bundle.
 SDK_VERSION = os.environ.get("GENLAYER_DIRECT_SDK_VERSION", "v0.2.16")
 BASE_ISO = "2030-01-01T00:00:00Z"
 BASE_TS = 1893456000
@@ -45,6 +41,7 @@ DEFAULT_DEADLINE = BASE_TS + 3600
 DEFAULT_BOL = "BOL-GVA-SIN-001"
 DEFAULT_ROUTE = "Geneva to Singapore"
 MANIFEST_URL = "https://cargo.example.com/manifests/bol-gva-sin-001.txt"
+THERMAL_URL = "https://telemetry.example.com/logs/bol-gva-sin-001.txt"
 
 
 def set_chain_time(direct_vm, iso_timestamp: str) -> None:
@@ -85,21 +82,27 @@ def create_order(
     )
 
 
-def accept(direct_vm, contract, carrier, shipment_id: int) -> None:
+def accept(direct_vm, contract, carrier, shipment_id: int, value: int | None = None) -> dict:
     direct_vm.sender = carrier
-    contract.accept_shipment_bid(shipment_id)
+    s = contract.get_shipment(shipment_id)
+    req = int(s.get("required_carrier_bond", 0))
+    direct_vm.value = req if value is None else value
+    try:
+        return contract.accept_shipment_bid(shipment_id)
+    finally:
+        direct_vm.value = 0
 
 
-def submit(direct_vm, contract, carrier, shipment_id: int, url: str = MANIFEST_URL) -> None:
+def submit(direct_vm, contract, carrier, shipment_id: int, url: str = MANIFEST_URL, thermal_url: str = THERMAL_URL) -> None:
     direct_vm.sender = carrier
-    contract.submit_delivery_manifest(shipment_id, url)
+    contract.submit_delivery_manifest(shipment_id, url, thermal_url)
 
 
 def mock_manifest(
     direct_vm,
     direct_vm_llm_payload: dict | str,
     body: str | None = None,
-    url_pattern: str = r"https://cargo\.example\.com/manifests/.*",
+    url_pattern: str = r"https://.*example\.com/.*",
 ) -> None:
     payload_dict = direct_vm_llm_payload if isinstance(direct_vm_llm_payload, dict) else {}
     temperature = payload_dict.get("peak_temp_celsius", 2.1)

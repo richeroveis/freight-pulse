@@ -29,14 +29,14 @@ export function ShipmentDetail({
   shipment,
   shipments,
   chainTime,
-  onOpenConsensus,
-  onSimulate,
+  onInspectManifest,
+  onOpenCustody,
 }: {
   shipment: Shipment;
   shipments: Shipment[];
   chainTime: number;
-  onOpenConsensus: () => void;
-  onSimulate: () => void;
+  onInspectManifest?: () => void;
+  onOpenCustody?: () => void;
 }) {
   const split = splitFromShipment(shipment);
   const settled = shipment.status === "SETTLED" || shipment.status === "RECLAIMED";
@@ -66,12 +66,16 @@ export function ShipmentDetail({
         <div className="flex flex-col items-end gap-2">
           <BandBadge band={displayBand(shipment)} />
           <div className="flex gap-2">
-            <button type="button" className="btn" onClick={onOpenConsensus}>
-              <FileText size={13} /> Consensus
-            </button>
-            <button type="button" className="btn-primary" onClick={onSimulate}>
-              <Gauge size={13} /> What-if
-            </button>
+            {onInspectManifest && (
+              <button type="button" className="btn" onClick={onInspectManifest}>
+                <FileText size={13} /> Inspect Telemetry
+              </button>
+            )}
+            {onOpenCustody && (
+              <button type="button" className="btn-primary" onClick={onOpenCustody}>
+                <WalletCards size={13} /> Custody Desk
+              </button>
+            )}
           </div>
         </div>
       </div>

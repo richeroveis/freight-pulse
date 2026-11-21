@@ -4,6 +4,7 @@ export type Band =
   | "COLD_CHAIN_SPOILAGE_SLASH"
   | "MUTUAL_RELEASE_CO_SIGNED"
   | "EXPIRED_RECLAIM"
+  | "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
   | "AWAITING_TELEMETRY";
 
 export type ShipmentStatus =
@@ -32,6 +33,17 @@ export interface Shipment {
   created_at: number;
   status: ShipmentStatus;
   telemetry_manifest_url: string;
+  manifest_url?: string;
+  thermal_log_url?: string;
+  evidence_verification_status?: string;
+  manifest_verified?: boolean;
+  thermal_log_verified?: boolean;
+  quantized_integrity_bps?: number;
+  target_integrity_bps?: number;
+  challenger?: string;
+  challenge_bond?: number;
+  customs_dispute_active?: boolean;
+  settleable?: boolean;
   accepted_at: number;
   manifest_submitted_at: number;
   audited_at: number;
@@ -69,6 +81,11 @@ export interface VaultInvariants {
   total_supply: number;
   supply_matches_balances_plus_vault: boolean;
   settled_conservation_ok: boolean;
+  native_custody_balance?: number;
+  active_carrier_bonds?: number;
+  active_challenge_bonds?: number;
+  total_refundable_balances?: number;
+  native_bonds_conserved?: boolean;
   shipment_count: number;
   conserved: boolean;
 }

@@ -233,9 +233,13 @@ def test_create_order_rejects_insufficient_shipper_balance(world):
 
 
 def test_accept_locks_carrier_bond(world, shipment):
-    accept(world.vm, world.contract, world.bob, shipment.id)
-    assert world.contract.get_vault_custody_balance() == DEFAULT_FEE + DEFAULT_BOND
-    assert world.contract.get_token_balance(addr_hex(world.bob)) == 5_000_000 * FPT - DEFAULT_BOND
+    res = accept(world.vm, world.contract, world.bob, shipment.id)
+    assert res["ok"] is True
+    assert world.contract.get_vault_custody_balance() == DEFAULT_FEE
+    inv = world.contract.check_vault_invariants()
+    assert inv["native_custody_balance"] == DEFAULT_BOND
+    assert inv["active_carrier_bonds"] == DEFAULT_BOND
+    assert world.contract.get_token_balance(addr_hex(world.bob)) == 5_000_000 * FPT
 
 
 def test_accept_assigns_carrier_and_status(world, shipment):
@@ -247,22 +251,28 @@ def test_accept_assigns_carrier_and_status(world, shipment):
 
 def test_accept_rejects_shipper_self_deal(world, shipment):
     world.vm.sender = world.alice
-    with world.vm.expect_revert("own carrier"):
-        world.contract.accept_shipment_bid(shipment.id)
+    res = world.contract.accept_shipment_bid(shipment.id)
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
+    assert "own carrier" in res["reason"]
 
 
 def test_accept_rejects_second_carrier(world, shipment):
     accept(world.vm, world.contract, world.bob, shipment.id)
     world.vm.sender = world.charlie
-    with world.vm.expect_revert("not open"):
-        world.contract.accept_shipment_bid(shipment.id)
+    res = world.contract.accept_shipment_bid(shipment.id)
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
+    assert "not open" in res["reason"]
 
 
 def test_accept_rejects_after_deadline(world, shipment):
     set_chain_time(world.vm, "2030-01-01T01:00:01Z")
     world.vm.sender = world.bob
-    with world.vm.expect_revert("deadline already passed"):
-        world.contract.accept_shipment_bid(shipment.id)
+    res = world.contract.accept_shipment_bid(shipment.id)
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
+    assert "deadline already passed" in res["reason"]
 
 
 def test_submit_manifest_only_assigned_carrier(world, shipment):
@@ -320,7 +330,7 @@ def test_submit_manifest_stores_url_and_status(world, shipment):
     view = world.contract.get_shipment(shipment.id)
     assert view["status"] == "MANIFEST_SUBMITTED"
     assert view["telemetry_manifest_url"] == MANIFEST_URL
-    assert view["escrowed"] == DEFAULT_FEE + DEFAULT_BOND
+    assert view["escrowed"] == DEFAULT_FEE
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +345,7 @@ def test_audit_full_on_time_release(world, shipment):
     assert result["fulfilment_band"] == "FULL_ON_TIME_RELEASE"
     assert result["customs_cleared"] is True
     assert result["temp_breached"] is False
-    assert result["carrier_payout"] == DEFAULT_FEE + DEFAULT_BOND
+    assert result["carrier_payout"] == DEFAULT_FEE
     assert result["shipper_refund"] == 0
     assert result["conservation_ok"] is True
 
@@ -346,7 +356,7 @@ def test_audit_late_transit_penalty_split(world, shipment):
     result = audit(world.vm, world.contract, world.charlie, shipment.id)
     assert result["fulfilment_band"] == "LATE_TRANSIT_PENALTY"
     assert result["carrier_fee_bps"] == 7000
-    assert result["carrier_payout"] == (DEFAULT_FEE * 7000 // 10000) + DEFAULT_BOND
+    assert result["carrier_payout"] == (DEFAULT_FEE * 7000 // 10000)
     assert result["shipper_refund"] == DEFAULT_FEE * 3000 // 10000
 
 
@@ -354,7 +364,7 @@ def test_audit_late_band_conserves_escrow(world, shipment):
     _ready(world, shipment.id)
     mock_manifest(world.vm, default_analysis(transit_hours=19.0))
     result = audit(world.vm, world.contract, world.charlie, shipment.id)
-    assert result["carrier_payout"] + result["shipper_refund"] == DEFAULT_FEE + DEFAULT_BOND
+    assert result["carrier_payout"] + result["shipper_refund"] == DEFAULT_FEE
 
 
 def test_audit_cold_chain_spoilage_slash(world, shipment):
@@ -364,7 +374,7 @@ def test_audit_cold_chain_spoilage_slash(world, shipment):
     assert result["fulfilment_band"] == "COLD_CHAIN_SPOILAGE_SLASH"
     assert result["temp_breached"] is True
     assert result["carrier_payout"] == 0
-    assert result["shipper_refund"] == DEFAULT_FEE + DEFAULT_BOND
+    assert result["shipper_refund"] == DEFAULT_FEE
 
 
 def test_audit_customs_rejected_is_spoilage(world, shipment):
@@ -543,9 +553,11 @@ def test_claim_full_band_pays_carrier_and_keeps_vault_flat(world, shipment):
     result = world.contract.claim_shipment_settlement(shipment.id)
     carrier_payout, shipper_refund = _settled_balances(world, shipment.id)
     assert result["fulfilment_band"] == "FULL_ON_TIME_RELEASE"
-    assert carrier_payout == DEFAULT_FEE + DEFAULT_BOND
+    assert carrier_payout == DEFAULT_FEE
     assert shipper_refund == 0
     assert world.contract.get_vault_custody_balance() == 0
+    ref = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref["refundable_wei"] == DEFAULT_BOND
 
 
 def test_claim_spoilage_refunds_shipper_and_slashes_carrier(world, shipment):
@@ -556,8 +568,8 @@ def test_claim_spoilage_refunds_shipper_and_slashes_carrier(world, shipment):
     world.contract.claim_shipment_settlement(shipment.id)
     carrier_payout, shipper_refund = _settled_balances(world, shipment.id)
     assert carrier_payout == 0
-    assert shipper_refund == DEFAULT_FEE + DEFAULT_BOND
-    assert world.contract.get_token_balance(addr_hex(world.alice)) == 5_000_000 * FPT + DEFAULT_BOND
+    assert shipper_refund == DEFAULT_FEE
+    assert world.contract.get_token_balance(addr_hex(world.alice)) == 5_000_000 * FPT
 
 
 def test_claim_late_band_pays_seventy_thirty(world, shipment):
@@ -568,7 +580,9 @@ def test_claim_late_band_pays_seventy_thirty(world, shipment):
     world.contract.claim_shipment_settlement(shipment.id)
     carrier_payout, shipper_refund = _settled_balances(world, shipment.id)
     assert shipper_refund == DEFAULT_FEE * 3000 // 10000
-    assert carrier_payout == DEFAULT_FEE * 7000 // 10000 + DEFAULT_BOND
+    assert carrier_payout == DEFAULT_FEE * 7000 // 10000
+    ref = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref["refundable_wei"] == DEFAULT_BOND
 
 
 def test_claim_twice_reverts(world, shipment):
@@ -603,7 +617,7 @@ def test_mutual_release_single_party_does_not_settle(world, shipment):
     result = world.contract.propose_mutual_release(shipment.id, 8500)
     assert result["settled"] is False
     assert world.contract.get_shipment(shipment.id)["status"] == "CARRIER_ACCEPTED"
-    assert world.contract.get_vault_custody_balance() == DEFAULT_FEE + DEFAULT_BOND
+    assert world.contract.get_vault_custody_balance() == DEFAULT_FEE
 
 
 def test_mutual_release_mismatched_bps_does_not_settle(world, shipment):
@@ -625,8 +639,11 @@ def test_mutual_release_matching_bps_settles(world, shipment):
     result = world.contract.propose_mutual_release(shipment.id, 8500)
     assert result["settled"] is True
     assert result["fulfilment_band"] == "MUTUAL_RELEASE_CO_SIGNED"
-    assert result["carrier_payout"] == DEFAULT_FEE * 8500 // 10000 + DEFAULT_BOND
+    assert result["carrier_payout"] == DEFAULT_FEE * 8500 // 10000
     assert result["shipper_refund"] == DEFAULT_FEE * 1500 // 10000
+    assert result["bond_refund"] == DEFAULT_BOND
+    ref = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref["refundable_wei"] == DEFAULT_BOND
 
 
 def test_mutual_release_after_renogotiation_settles(world, shipment):
@@ -686,9 +703,11 @@ def test_reclaim_accepted_order_after_deadline_forfeits_bond(world, shipment):
     set_chain_time(world.vm, "2030-01-01T01:00:01Z")
     world.vm.sender = world.alice
     result = world.contract.reclaim_expired_shipment(shipment.id)
-    assert result["shipper_refund"] == DEFAULT_FEE + DEFAULT_BOND
+    assert result["shipper_refund"] == DEFAULT_FEE
     assert result["carrier_bond_forfeited"] is True
     assert world.contract.get_shipment(shipment.id)["status"] == "RECLAIMED"
+    ref = world.contract.get_refundable_balance(addr_hex(world.alice))
+    assert ref["refundable_wei"] == DEFAULT_BOND
 
 
 def test_reclaim_blocked_after_timely_manifest(world, shipment):
@@ -750,7 +769,7 @@ def test_vault_invariants_after_locking(world):
     accept(world.vm, world.contract, world.bob, first)
     accept(world.vm, world.contract, world.charlie, second)
     invariants = world.contract.check_vault_invariants()
-    assert invariants["locked_escrow"] == 3 * DEFAULT_FEE + 2 * DEFAULT_BOND
+    assert invariants["locked_escrow"] == 3 * DEFAULT_FEE
     assert invariants["vault_matches_escrow"] is True
     assert invariants["conserved"] is True
     assert invariants["shipment_count"] == 3
@@ -760,7 +779,8 @@ def test_vault_invariants_after_locking(world):
 def test_vault_invariants_fail_if_escrow_is_wrong(world, shipment):
     accept(world.vm, world.contract, world.bob, shipment.id)
     invariants = world.contract.check_vault_invariants()
-    assert invariants["vault_custody_balance"] == DEFAULT_FEE + DEFAULT_BOND
+    assert invariants["vault_custody_balance"] == DEFAULT_FEE
+    assert invariants["native_custody_balance"] == DEFAULT_BOND
     assert invariants["supply_matches_balances_plus_vault"] is True
 
 
@@ -774,7 +794,8 @@ def test_preview_pending_band_before_telemetry(world, shipment):
 def test_preview_locked_escrow_includes_bond_after_accept(world, shipment):
     accept(world.vm, world.contract, world.bob, shipment.id)
     preview = world.contract.preview_settlement_split(shipment.id)
-    assert preview["escrowed"] == DEFAULT_FEE + DEFAULT_BOND
+    assert preview["escrowed"] == DEFAULT_FEE
+    assert preview["required_carrier_bond"] == DEFAULT_BOND
     assert preview["telemetry_present"] is False
 
 
@@ -821,8 +842,9 @@ def test_unknown_shipment_view_reverts(world):
 
 def test_unknown_shipment_accept_reverts(world):
     world.vm.sender = world.bob
-    with world.vm.expect_revert("shipment does not exist"):
-        world.contract.accept_shipment_bid(999)
+    res = world.contract.accept_shipment_bid(999)
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
 
 
 def test_storage_has_no_owner_field(world):
@@ -862,8 +884,180 @@ def test_pure_band_helper_conserves_all_three_bands(world):
     assert full["shipper_refund"] == 0
     assert late["fulfilment_band"] == "LATE_TRANSIT_PENALTY"
     assert late["carrier_fee_bps"] == 7000
-    assert late["carrier_payout"] + late["shipper_refund"] == DEFAULT_FEE + DEFAULT_BOND
+    assert late["carrier_payout"] + late["shipper_refund"] == DEFAULT_FEE
     assert spoilage["fulfilment_band"] == "COLD_CHAIN_SPOILAGE_SLASH"
     assert spoilage["carrier_payout"] == 0
-    assert spoilage["shipper_refund"] == DEFAULT_FEE + DEFAULT_BOND
-    assert spoilage["slash_amount"] == DEFAULT_FEE + DEFAULT_BOND
+    assert spoilage["shipper_refund"] == DEFAULT_FEE
+    assert spoilage["slash_amount"] == DEFAULT_FEE
+
+
+# ---------------------------------------------------------------------------
+# Milestone v1: Dual-Source Fail-Closed Consensus & Asset-Domain Separation
+# ---------------------------------------------------------------------------
+
+def test_dual_source_fail_closed_manifest_404(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.mock_web(r"https://customs\\.manifest\\.example\\.com/.*", {"status": 404, "body": "Not found"})
+    world.vm.mock_web(r"https://telemetry\\.coldchain\\.example\\.com/.*", {"status": 200, "body": "A" * 100})
+    result = audit(world.vm, world.contract, world.charlie, shipment.id)
+    assert result["evidence_verification_status"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert result["manifest_verified"] is False
+    assert result["fulfilment_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert result["settleable"] is False
+
+
+def test_dual_source_fail_closed_thermal_404(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.mock_web(r"https://customs\\.manifest\\.example\\.com/.*", {"status": 200, "body": f"Bill of lading: {DEFAULT_BOL}\n" + "A" * 50})
+    world.vm.mock_web(r"https://telemetry\\.coldchain\\.example\\.com/.*", {"status": 500, "body": "Error"})
+    result = audit(world.vm, world.contract, world.charlie, shipment.id)
+    assert result["evidence_verification_status"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert result["thermal_log_verified"] is False
+    assert result["fulfilment_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+
+
+def test_dual_source_fail_closed_manifest_too_short(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.mock_web(r"https://customs\\.manifest\\.example\\.com/.*", {"status": 200, "body": "short text"})
+    world.vm.mock_web(r"https://telemetry\\.coldchain\\.example\\.com/.*", {"status": 200, "body": f"Bill of lading: {DEFAULT_BOL}\n" + "A" * 50})
+    result = audit(world.vm, world.contract, world.charlie, shipment.id)
+    assert result["evidence_verification_status"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert result["manifest_verified"] is False
+
+
+def test_dual_source_fail_closed_thermal_too_short(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.mock_web(r"https://customs\\.manifest\\.example\\.com/.*", {"status": 200, "body": f"Bill of lading: {DEFAULT_BOL}\n" + "A" * 50})
+    world.vm.mock_web(r"https://telemetry\\.coldchain\\.example\\.com/.*", {"status": 200, "body": "too short"})
+    result = audit(world.vm, world.contract, world.charlie, shipment.id)
+    assert result["evidence_verification_status"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert result["thermal_log_verified"] is False
+
+
+def test_fail_closed_blocks_settlement(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.mock_web(r"https://.*example\\.com/.*", {"status": 500, "body": "Server error"})
+    audit(world.vm, world.contract, world.charlie, shipment.id)
+    world.vm.sender = world.charlie
+    with world.vm.expect_revert("fail-closed cannot be settled"):
+        world.contract.claim_shipment_settlement(shipment.id)
+
+
+def test_soft_fail_payable_underpayment_refund(world, shipment):
+    world.vm.sender = world.bob
+    world.vm.value = DEFAULT_BOND // 2
+    res = world.contract.accept_shipment_bid(shipment.id)
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
+    ref = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref["refundable_wei"] == DEFAULT_BOND // 2
+    assert "carrier bond" in ref["last_payable_rejection"]
+    world.vm.value = 0
+
+
+def test_soft_fail_payable_overpayment_surplus_refund(world, shipment):
+    surplus = 10_000
+    world.vm.sender = world.bob
+    world.vm.value = DEFAULT_BOND + surplus
+    res = world.contract.accept_shipment_bid(shipment.id)
+    assert res["ok"] is True
+    ref = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref["refundable_wei"] == surplus
+    assert "Overpaid" in ref["last_payable_rejection"]
+    world.vm.value = 0
+
+
+def test_challenge_bond_deposit_and_routing_spoilage(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    c_res = world.contract.deposit_challenge_bond(shipment.id, "Suspected cold chain breach at port")
+    assert c_res["ok"] is True
+    assert c_res["challenge_bond"] == DEFAULT_BOND
+    world.vm.value = 0
+
+    mock_manifest(world.vm, default_analysis(peak_temp_celsius=15.0))
+    audit(world.vm, world.contract, world.charlie, shipment.id)
+
+    world.vm.sender = world.alice
+    s_res = world.contract.claim_shipment_settlement(shipment.id)
+    assert s_res["fulfilment_band"] == "COLD_CHAIN_SPOILAGE_SLASH"
+    ref_chal = world.contract.get_refundable_balance(addr_hex(world.charlie))
+    assert ref_chal["refundable_wei"] == DEFAULT_BOND
+
+
+def test_challenge_bond_deposit_and_routing_full_release(world, shipment):
+    _ready(world, shipment.id)
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    world.contract.deposit_challenge_bond(shipment.id, "Frivolous challenge")
+    world.vm.value = 0
+
+    mock_manifest(world.vm, default_analysis())
+    audit(world.vm, world.contract, world.charlie, shipment.id)
+
+    world.vm.sender = world.bob
+    world.contract.claim_shipment_settlement(shipment.id)
+    ref_bob = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref_bob["refundable_wei"] == 2 * DEFAULT_BOND
+
+
+def test_withdraw_refund_eoa_delivery(world):
+    world.vm.sender = world.bob
+    world.vm.value = 50_000
+    world.contract.accept_shipment_bid(999)
+    world.vm.value = 0
+    ref_before = world.contract.get_refundable_balance(addr_hex(world.bob))
+    assert ref_before["refundable_wei"] == 50_000
+
+    world.vm.sender = world.bob
+    w_res = world.contract.withdraw_refund(20_000)
+    assert w_res["amount_wei"] == 20_000
+    assert w_res["remaining_refundable_wei"] == 30_000
+    assert world.contract.get_refundable_balance(addr_hex(world.bob))["refundable_wei"] == 30_000
+
+
+def test_quantized_250_bps_grid_accuracy(world):
+    feed = dict(
+        freight_fee=DEFAULT_FEE,
+        required_carrier_bond=DEFAULT_BOND,
+        max_temp_c_x100=400,
+        max_transit_minutes=1080,
+    )
+    full = world.contract.simulate_settlement_split(
+        recorded_temp_c_x100=200,
+        recorded_transit_minutes=600,
+        customs_cleared=True,
+        **feed,
+    )
+    assert full["quantized_integrity_bps"] == 10000
+    assert full["carrier_fee_bps"] == 10000
+
+    late = world.contract.simulate_settlement_split(
+        recorded_temp_c_x100=200,
+        recorded_transit_minutes=1200,
+        customs_cleared=True,
+        **feed,
+    )
+    assert late["quantized_integrity_bps"] == 7500
+    assert late["carrier_fee_bps"] == 7000
+    assert late["quantized_integrity_bps"] % 250 == 0
+    assert late["carrier_fee_bps"] % 250 == 0
+
+
+def test_zero_stranded_native_residue_across_terminal_paths(world, shipment):
+    _ready(world, shipment.id)
+    inv = world.contract.check_vault_invariants()
+    assert inv["zero_stranded_residue"] is True
+    assert inv["native_custody_balance"] == inv["active_carrier_bonds"] + inv["active_challenge_bonds"] + inv["total_refundable_balances"]
+
+    mock_manifest(world.vm, default_analysis())
+    audit(world.vm, world.contract, world.charlie, shipment.id)
+    world.vm.sender = world.bob
+    world.contract.claim_shipment_settlement(shipment.id)
+
+    inv_after = world.contract.check_vault_invariants()
+    assert inv_after["zero_stranded_residue"] is True
+    assert inv_after["native_custody_balance"] == inv_after["active_carrier_bonds"] + inv_after["active_challenge_bonds"] + inv_after["total_refundable_balances"]
+    assert inv_after["active_carrier_bonds"] == 0
+    assert inv_after["total_refundable_balances"] == DEFAULT_BOND

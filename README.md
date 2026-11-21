@@ -8,13 +8,24 @@ independent validators fetch the carrier's delivery manifest, agree on customs c
 cargo temperature and transit time, and derive a discrete fulfilment band. There is no owner,
 admin or steward method that can move funds.
 
-- Live contract: [`0x67D9ed75E65E646499013e9da65caace82c97eb9`](https://explorer-studio.genlayer.com/address/0x67D9ed75E65E646499013e9da65caace82c97eb9)
-- Deploy tx: `0xa95f9b381dde640b73949c284df8a67d06148f12b1f4c8d01755f5fe85752d95`
+- Live contract: [`0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD`](https://explorer-studio.genlayer.com/address/0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD)
+- Deploy tx: `0xcac84ee253381b54c907b11d48d1603e0593bdddca78cb6e4fd02916d8e72ada`
 - Network: GenLayer studionet, chain id `61999`
 - Evidence: [`evidence/studionet_deployment.json`](evidence/studionet_deployment.json)
 - Frontend: `https://richeroveis.github.io/freight-pulse/`
 
-## Product
+## Milestone v1 Architecture & Upgrades
+
+| Area | Milestone v1 Implementation |
+| --- | --- |
+| **Dual-Source Consensus** | Verifies BOTH Carrier/Port Customs Manifest URL and Cold-Chain IoT Thermal Telemetry URL via live `gl.nondet.web.render`. |
+| **Dual-Source Fail-Closed** | Strictly enforces `EVIDENCE_UNAVAILABLE_FAIL_CLOSED` if either source returns <32 chars or HTTP errors. Never falls back to summaries. |
+| **Quantized 250-bps Grid** | Quantizes transit delay and thermal excursion onto discrete 250-bps steps inside `gl.nondet` with 100% exact validator binding. |
+| **Asset-Domain Separation** | Complete separation of Domain A (`FPT` Cargo Escrow) and Domain B (`Native GEN` Carrier & Challenger Bonds). 0 wei cross-contamination. |
+| **Non-Trapping Soft-Fails** | All payable methods credit 100% of invalid or surplus `gl.message.value` to `refundable_balances[sender]` without reverting. |
+| **Supported EOA Payouts** | Dispatches real native GEN to claimant EOAs via `@gl.evm.contract_interface IEoaRecipient(claimant).emit_transfer(value=amount)`. |
+| **100% Bond Conservation** | Every terminal exit explicitly routes or returns carrier and challenge bonds (`native_custody == active_bonds + refundable`, 0 wei stranded residue). |
+| **Control Tower UI** | Bespoke industrial maritime dispatch UI featuring Manifest Inspector, Custody Desk, and Dispute Escalation Bay. |
 
 | Area | What it does |
 | --- | --- |
@@ -74,14 +85,14 @@ The full state machine, liveness, race and invariant analysis is recorded in
 
 ```text
 contracts/freight_pulse.py          GenLayer Intelligent Contract, pinned runner
-tests/test_freight_pulse_direct.py  95 direct mode tests
+tests/test_freight_pulse_direct.py  107 direct mode tests (100% passing)
 tests/conftest.py                   Windows unlink workaround and fixtures
 scripts/deploy_studionet.py         resumable deploy, multi-signer seeding, evidence
-frontend/                           React, TypeScript, Vite, Tailwind flagship UI
-evidence/studionet_deployment.json  live transactions and 4-way sha256 identity
+scripts/render_harbor_reel.py       synthesizes subtitled demo video and stereo audio
+frontend/                           React, TypeScript, Vite, Tailwind bespoke Control Tower
+evidence/studionet_deployment.json  live 41 finalized transactions and 4-way sha256 identity
 evidence/manifests/                 public telemetry manifests used by live audits
-docs/                               architecture, evidence, logo and demo video
-tools/                              logo, soundtrack and video generators
+docs/                               architecture, deployment, adversarial review, video
 ```
 
 ## Local development
