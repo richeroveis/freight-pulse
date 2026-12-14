@@ -15,6 +15,7 @@ from conftest import (
     DEFAULT_FEE,
     FPT,
     MANIFEST_URL,
+    THERMAL_URL,
     accept,
     addr_hex,
     audit,
@@ -279,7 +280,7 @@ def test_submit_manifest_only_assigned_carrier(world, shipment):
     accept(world.vm, world.contract, world.bob, shipment.id)
     world.vm.sender = world.charlie
     with world.vm.expect_revert("only the assigned carrier"):
-        world.contract.submit_delivery_manifest(shipment.id, MANIFEST_URL)
+        world.contract.submit_delivery_manifest(shipment.id, MANIFEST_URL, THERMAL_URL)
 
 
 def test_submit_manifest_rejects_http_url(world, shipment):
@@ -971,7 +972,12 @@ def test_challenge_bond_deposit_and_routing_spoilage(world, shipment):
     _ready(world, shipment.id)
     world.vm.sender = world.charlie
     world.vm.value = DEFAULT_BOND
-    c_res = world.contract.deposit_challenge_bond(shipment.id, "Suspected cold chain breach at port")
+    c_res = world.contract.deposit_challenge_bond(
+        shipment.id,
+        "Suspected cold chain breach at port",
+        MANIFEST_URL,
+        THERMAL_URL,
+    )
     assert c_res["ok"] is True
     assert c_res["challenge_bond"] == DEFAULT_BOND
     world.vm.value = 0
@@ -990,7 +996,12 @@ def test_challenge_bond_deposit_and_routing_full_release(world, shipment):
     _ready(world, shipment.id)
     world.vm.sender = world.charlie
     world.vm.value = DEFAULT_BOND
-    world.contract.deposit_challenge_bond(shipment.id, "Frivolous challenge")
+    world.contract.deposit_challenge_bond(
+        shipment.id,
+        "Frivolous challenge",
+        MANIFEST_URL,
+        THERMAL_URL,
+    )
     world.vm.value = 0
 
     mock_manifest(world.vm, default_analysis())
@@ -1061,3 +1072,370 @@ def test_zero_stranded_native_residue_across_terminal_paths(world, shipment):
     assert inv_after["native_custody_balance"] == inv_after["active_carrier_bonds"] + inv_after["active_challenge_bonds"] + inv_after["total_refundable_balances"]
     assert inv_after["active_carrier_bonds"] == 0
     assert inv_after["total_refundable_balances"] == DEFAULT_BOND
+
+
+# ---------------------------------------------------------------------------
+# Milestone v1-r2 Focused Regressions (Joaquin Action Needed Review)
+# ---------------------------------------------------------------------------
+
+
+def test_regression_repeated_challenge_cycle_preserves_every_prior_bond(world, shipment):
+    """
+    Full sequence: challenge #1 (Bond 1) -> re-audit (bond 1 credited to refundable)
+    -> challenge #2 (Bond 2, same-challenger) -> overlapping challenge #3 while active
+    (soft-fail Bond 3 credited without overwriting active Bond 2) -> re-audit #2
+    -> assert get_refundable_balance()['refundable_wei'] equals exact sum of every prior
+    refundable bond -> withdraw 100% via withdraw_refund/claim_refundable_balance with 0 stranded residue.
+    """
+    _ready(world, shipment.id)
+
+    bond_1 = DEFAULT_BOND
+    bond_2 = DEFAULT_BOND + 5_000
+    bond_3 = DEFAULT_BOND + 7_000
+
+    # Challenge #1 by charlie
+    world.vm.sender = world.charlie
+    world.vm.value = bond_1
+    c1 = world.contract.deposit_challenge_bond(
+        shipment.id, "Challenge round 1", MANIFEST_URL, THERMAL_URL
+    )
+    world.vm.value = 0
+    assert c1["ok"] is True
+    assert c1["challenge_bond"] == bond_1
+
+    # Overlapping challenge while #1 is active -> must soft-fail without overwriting #1
+    world.vm.sender = world.charlie
+    world.vm.value = 12_345
+    c_overlap_1 = world.contract.deposit_challenge_bond(
+        shipment.id, "Overlap while active", MANIFEST_URL, THERMAL_URL
+    )
+    world.vm.value = 0
+    assert c_overlap_1["ok"] is False
+    assert c_overlap_1["soft_fail"] is True
+    assert c_overlap_1["reason"] == "CHALLENGE_ALREADY_ACTIVE"
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 12_345
+    assert world.contract.get_shipment(shipment.id)["challenge_bond"] == bond_1
+
+    # Re-audit #1: spoilage upheld -> Bond 1 refunded to charlie (additive with 12_345!)
+    mock_manifest(world.vm, default_analysis(peak_temp_celsius=15.0))
+    audit(world.vm, world.contract, world.alice, shipment.id)
+    assert world.contract.get_shipment(shipment.id)["challenge_open"] is False
+    assert world.contract.get_shipment(shipment.id)["challenge_bond"] == 0
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 12_345 + bond_1
+
+    # Challenge #2 by SAME challenger (charlie) after re-audit -> must NOT overwrite prior refundable balance
+    world.vm.sender = world.charlie
+    world.vm.value = bond_2
+    c2 = world.contract.deposit_challenge_bond(
+        shipment.id,
+        "Challenge round 2",
+        "https://cargo.example.com/manifests/bol-gva-sin-001-r2.txt",
+        "https://telemetry.example.com/logs/bol-gva-sin-001-r2.txt",
+    )
+    world.vm.value = 0
+    assert c2["ok"] is True
+    assert c2["challenge_bond"] == bond_2
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 12_345 + bond_1
+
+    # Overlapping challenge #3 by charlie while #2 is active -> soft-fail Bond 3 credited, Bond 2 intact
+    world.vm.sender = world.charlie
+    world.vm.value = bond_3
+    c3 = world.contract.deposit_challenge_bond(
+        shipment.id, "Challenge round 3 overlap", MANIFEST_URL, THERMAL_URL
+    )
+    world.vm.value = 0
+    assert c3["ok"] is False
+    assert c3["reason"] == "CHALLENGE_ALREADY_ACTIVE"
+    assert world.contract.get_shipment(shipment.id)["challenge_bond"] == bond_2
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 12_345 + bond_1 + bond_3
+
+    # Re-audit #2: spoilage upheld again -> Bond 2 refunded cleanly on top of all prior refundable bonds
+    mock_manifest(world.vm, default_analysis(peak_temp_celsius=16.0))
+    audit(world.vm, world.contract, world.alice, shipment.id)
+
+    expected_charlie_total = 12_345 + bond_1 + bond_2 + bond_3
+    ref = world.contract.get_refundable_balance(addr_hex(world.charlie))
+    assert ref["refundable_wei"] == expected_charlie_total
+
+    # Partial withdraw + full claim -> 100% recoverable, 0 wei stranded residue
+    world.vm.sender = world.charlie
+    w1 = world.contract.withdraw_refund(bond_1)
+    assert w1["amount_wei"] == bond_1
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == expected_charlie_total - bond_1
+
+    w2 = world.contract.claim_refundable_balance()
+    assert w2["amount_wei"] == expected_charlie_total - bond_1
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 0
+
+    inv = world.contract.check_vault_invariants()
+    assert inv["zero_stranded_residue"] is True
+    assert inv["native_custody_balance"] == inv["active_carrier_bonds"] + inv["active_challenge_bonds"] + inv["total_refundable_balances"]
+
+
+def test_regression_distinct_challenger_cycle_preserves_every_prior_bond(world, shipment):
+    _ready(world, shipment.id)
+    # Challenger 1 = charlie, Challenger 2 = alice
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    assert world.contract.deposit_challenge_bond(shipment.id, "Chal 1", MANIFEST_URL, THERMAL_URL)["ok"] is True
+    world.vm.value = 0
+
+    mock_manifest(world.vm, default_analysis(peak_temp_celsius=14.0))
+    audit(world.vm, world.contract, world.alice, shipment.id)
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+
+    m2 = "https://c2-cargo.port.org/manifests/bol-gva-sin-001-c2.txt"
+    t2 = "https://c2-telemetry.port.org/logs/bol-gva-sin-001-c2.txt"
+    world.vm.sender = world.alice
+    world.vm.value = DEFAULT_BOND + 1000
+    assert world.contract.deposit_challenge_bond(shipment.id, "Chal 2", m2, t2)["ok"] is True
+    world.vm.value = 0
+
+    world.vm._llm_mocks.clear()
+    mock_manifest(world.vm, default_analysis(), url_pattern=r"https://c2-.*\.port\.org/.*")
+    audit(world.vm, world.contract, world.bob, shipment.id)
+    # Charlie still has Bond 1, bob (carrier) got Bond 2 (dismissed challenge)
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+    assert world.contract.get_refundable_balance(addr_hex(world.bob))["refundable_wei"] == DEFAULT_BOND + 1000
+
+
+def test_regression_missing_or_aliased_thermal_source_fails_closed(world, shipment):
+    """
+    Case A: Empty/missing thermal_log_url rejected on delivery submission and challenge.
+    Case B: thermal_log_url == manifest_url rejected on delivery submission and challenge.
+    Case C: Valid distinct manifest_url paired with unreachable/empty <32 char thermal_log_url
+            strictly fails closed (thermal_log_verified=False, settlement_band='EVIDENCE_UNAVAILABLE_FAIL_CLOSED'),
+            blocks FPT release and slashing, and allows clean retry once thermal telemetry recovers.
+    """
+    accept(world.vm, world.contract, world.bob, shipment.id)
+
+    # Case A: empty thermal_log_url on submit_delivery_manifest -> revert
+    world.vm.sender = world.bob
+    with world.vm.expect_revert("must use https"):
+        world.contract.submit_delivery_manifest(shipment.id, MANIFEST_URL, "")
+
+    # Case B: aliased thermal_log_url == manifest_url on submit_delivery_manifest -> revert
+    with world.vm.expect_revert("must be distinct"):
+        world.contract.submit_delivery_manifest(shipment.id, MANIFEST_URL, MANIFEST_URL)
+
+    # Case A/B on deposit_challenge_bond -> soft-fail refunding 100% of value
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    bad_chal_1 = world.contract.deposit_challenge_bond(shipment.id, "Empty thermal", MANIFEST_URL, "")
+    world.vm.value = 0
+    assert bad_chal_1["ok"] is False
+    assert bad_chal_1["soft_fail"] is True
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    bad_chal_2 = world.contract.deposit_challenge_bond(shipment.id, "Aliased thermal", MANIFEST_URL, MANIFEST_URL)
+    world.vm.value = 0
+    assert bad_chal_2["ok"] is False
+    assert bad_chal_2["soft_fail"] is True
+    assert "distinct" in bad_chal_2["reason"]
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 2 * DEFAULT_BOND
+
+    # Case C: Valid distinct manifest_url (>=32 chars) + missing/short (<32 chars) thermal_log_url
+    world.vm.sender = world.bob
+    assert world.contract.submit_delivery_manifest(shipment.id, MANIFEST_URL, THERMAL_URL) is True
+
+    valid_manifest_text = (
+        f"Bill of Lading: {DEFAULT_BOL}\nCustoms status: CLEARED\n"
+        "Peak cargo temperature: 2.0 C\nTransit time: 10.0 h\nRemarks: manifest ok"
+    )
+
+    world.vm.mock_web(r"https://cargo\.example\.com/.*", {"status": 200, "body": valid_manifest_text})
+    world.vm.mock_web(r"https://telemetry\.example\.com/.*", {"status": 200, "body": "short"})
+    world.vm.sender = world.alice
+    verdict = world.contract.verify_cold_chain_delivery(shipment.id)
+    assert verdict["manifest_verified"] is True
+    assert verdict["thermal_log_verified"] is False
+    assert verdict["evidence_verification_status"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert verdict["fulfilment_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert verdict["settleable"] is False
+
+    # Settlement strictly blocked while fail-closed
+    with world.vm.expect_revert("fail-closed cannot be settled"):
+        world.contract.claim_shipment_settlement(shipment.id)
+
+    # Retry cleanly once thermal telemetry recovers!
+    m_rec = "https://rec-cargo.port.org/manifests/bol-gva-sin-001-rec.txt"
+    t_rec = "https://rec-telemetry.port.org/logs/bol-gva-sin-001-rec.txt"
+    world.vm.sender = world.bob
+    assert world.contract.submit_delivery_manifest(shipment.id, m_rec, t_rec) is True
+    mock_manifest(world.vm, default_analysis(), url_pattern=r"https://rec-.*\.port\.org/.*")
+    recovered = world.contract.verify_cold_chain_delivery(shipment.id)
+    assert recovered["manifest_verified"] is True
+    assert recovered["thermal_log_verified"] is True
+    assert recovered["fulfilment_band"] == "FULL_ON_TIME_RELEASE"
+    assert recovered["settleable"] is True
+
+    world.vm.sender = world.bob
+    settled = world.contract.claim_shipment_settlement(shipment.id)
+    assert settled["fulfilment_band"] == "FULL_ON_TIME_RELEASE"
+    assert settled["carrier_payout"] == DEFAULT_FEE
+
+
+def test_regression_refundable_wei_field_and_dispute_cosign_refund_calls(world, shipment):
+    """
+    Assert get_refundable_balance returns exact key 'refundable_wei' across soft-fails,
+    challenge refunds, and partial withdrawals, and verify mutual co-sign, dispute/challenge,
+    re-audit, and refund withdrawal methods execute end-to-end matching frontend panel calls.
+    """
+    accept(world.vm, world.contract, world.bob, shipment.id)
+
+    # Soft-fail overpayment/invalid bid -> check refundable_wei key
+    world.vm.sender = world.charlie
+    world.vm.value = 15_000
+    sf = world.contract.accept_shipment_bid(999)
+    world.vm.value = 0
+    assert sf["ok"] is False
+    bal_obj = world.contract.get_refundable_balance(addr_hex(world.charlie))
+    assert "refundable_wei" in bal_obj
+    assert bal_obj["refundable_wei"] == 15_000
+
+    # Challenge with separate manifest & thermal URLs
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    chal = world.contract.deposit_challenge_bond(
+        shipment.id, "Customs hold dispute", MANIFEST_URL, THERMAL_URL
+    )
+    world.vm.value = 0
+    assert chal["ok"] is True
+
+    # Re-audit
+    mock_manifest(world.vm, default_analysis(peak_temp_celsius=15.0))
+    re_audit = world.contract.verify_cold_chain_delivery(shipment.id)
+    assert re_audit["fulfilment_band"] == "COLD_CHAIN_SPOILAGE_SLASH"
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 15_000 + DEFAULT_BOND
+
+    # Partial withdrawal + claim_refundable_balance
+    world.vm.sender = world.charlie
+    w_part = world.contract.withdraw_refund(5_000)
+    assert w_part["amount_wei"] == 5_000
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 10_000 + DEFAULT_BOND
+
+    w_rest = world.contract.claim_refundable_balance()
+    assert w_rest["amount_wei"] == 10_000 + DEFAULT_BOND
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 0
+
+    # Mutual co-sign release on a fresh shipment
+    s2 = create_order(world.vm, world.contract, world.alice, bol="BOL-COSIGN-99")
+    accept(world.vm, world.contract, world.bob, s2)
+    world.vm.sender = world.alice
+    p1 = world.contract.propose_mutual_release(s2, 8000)
+    assert p1["settled"] is False
+    world.vm.sender = world.bob
+    p2 = world.contract.propose_mutual_release(s2, 8000)
+    assert p2["settled"] is True
+    assert p2["fulfilment_band"] == "MUTUAL_RELEASE_CO_SIGNED"
+    assert p2["carrier_payout_bps"] == 8000
+
+
+def test_regression_get_custody_accounting_summary_and_zero_residue(world, shipment):
+    summary = world.contract.get_custody_accounting_summary()
+    assert summary["conserved"] is True
+    assert summary["zero_stranded_residue"] is True
+    assert summary["native_custody_balance"] == 0
+
+
+def test_regression_challenge_preserved_when_shipment_reclaimed(world, shipment):
+    accept(world.vm, world.contract, world.bob, shipment.id)
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    assert world.contract.deposit_challenge_bond(shipment.id, "Chal", MANIFEST_URL, THERMAL_URL)["ok"] is True
+    world.vm.value = 0
+
+    set_chain_time(world.vm, "2030-01-01T01:00:01Z")
+    world.vm.sender = world.alice
+    res = world.contract.reclaim_expired_shipment(shipment.id)
+    assert res["status"] == "RECLAIMED"
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+    assert world.contract.get_refundable_balance(addr_hex(world.alice))["refundable_wei"] == DEFAULT_BOND
+    assert world.contract.check_vault_invariants()["zero_stranded_residue"] is True
+
+
+def test_regression_challenge_preserved_across_mutual_release(world, shipment):
+    accept(world.vm, world.contract, world.bob, shipment.id)
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    assert world.contract.deposit_challenge_bond(shipment.id, "Chal", MANIFEST_URL, THERMAL_URL)["ok"] is True
+    world.vm.value = 0
+
+    world.vm.sender = world.alice
+    world.contract.propose_mutual_release(shipment.id, 6000)
+    world.vm.sender = world.bob
+    res = world.contract.propose_mutual_release(shipment.id, 6000)
+    assert res["settled"] is True
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+    assert world.contract.get_refundable_balance(addr_hex(world.bob))["refundable_wei"] == DEFAULT_BOND
+
+
+def test_regression_challenge_soft_fails_on_non_https_thermal_url(world, shipment):
+    accept(world.vm, world.contract, world.bob, shipment.id)
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    res = world.contract.deposit_challenge_bond(shipment.id, "Bad", MANIFEST_URL, "http://insecure.example.com/t.txt")
+    world.vm.value = 0
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+
+
+def test_regression_challenge_soft_fails_on_private_ip_thermal_url(world, shipment):
+    accept(world.vm, world.contract, world.bob, shipment.id)
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    res = world.contract.deposit_challenge_bond(shipment.id, "Bad", MANIFEST_URL, "https://127.0.0.1/t.txt")
+    world.vm.value = 0
+    assert res["ok"] is False
+    assert res["soft_fail"] is True
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+
+
+def test_regression_challenge_soft_fails_on_settled_shipment(world, shipment):
+    _ready(world, shipment.id)
+    mock_manifest(world.vm, default_analysis())
+    audit(world.vm, world.contract, world.alice, shipment.id)
+    world.vm.sender = world.bob
+    world.contract.claim_shipment_settlement(shipment.id)
+
+    world.vm.sender = world.charlie
+    world.vm.value = DEFAULT_BOND
+    res = world.contract.deposit_challenge_bond(shipment.id, "Too late", MANIFEST_URL, THERMAL_URL)
+    world.vm.value = 0
+    assert res["ok"] is False
+    assert res["reason"] == "not eligible"
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == DEFAULT_BOND
+
+
+def test_regression_shipment_view_exposes_separate_evidence_urls(world, shipment):
+    accept(world.vm, world.contract, world.bob, shipment.id)
+    world.vm.sender = world.bob
+    world.contract.submit_delivery_manifest(shipment.id, MANIFEST_URL, THERMAL_URL)
+    view = world.contract.get_shipment(shipment.id)
+    assert view["manifest_url"] == MANIFEST_URL
+    assert view["thermal_log_url"] == THERMAL_URL
+    assert view["manifest_url"] != view["thermal_log_url"]
+
+
+def test_regression_withdraw_refund_exceeding_balance_reverts_and_preserves(world):
+    world.vm.sender = world.charlie
+    world.vm.value = 10_000
+    world.contract.accept_shipment_bid(999)
+    world.vm.value = 0
+    with world.vm.expect_revert("exceeds refundable balance"):
+        world.contract.withdraw_refund(20_000)
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie))["refundable_wei"] == 10_000
+
+
+def test_regression_compliant_shipment_zero_slash_rule_5(world, shipment):
+    _ready(world, shipment.id)
+    mock_manifest(world.vm, default_analysis())
+    audit(world.vm, world.contract, world.alice, shipment.id)
+    world.vm.sender = world.bob
+    res = world.contract.claim_shipment_settlement(shipment.id)
+    assert res["slash_amount"] == 0
+    assert res["carrier_payout"] == DEFAULT_FEE
+

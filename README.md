@@ -8,8 +8,8 @@ independent validators fetch the carrier's delivery manifest, agree on customs c
 cargo temperature and transit time, and derive a discrete fulfilment band. There is no owner,
 admin or steward method that can move funds.
 
-- Live contract: [`0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD`](https://explorer-studio.genlayer.com/address/0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD)
-- Deploy tx: `0xcac84ee253381b54c907b11d48d1603e0593bdddca78cb6e4fd02916d8e72ada`
+- Live contract: [`0x093293D376194C1DC4bC35C3f83aFb523cD47d3d`](https://explorer-studio.genlayer.com/address/0x093293D376194C1DC4bC35C3f83aFb523cD47d3d)
+- Deploy tx: `0xe20ba5b71badd198721a6cddc1e04edde56e8e03ede1226b367a3bd58255896f`
 - Network: GenLayer studionet, chain id `61999`
 - Evidence: [`evidence/studionet_deployment.json`](evidence/studionet_deployment.json)
 - Frontend: `https://richeroveis.github.io/freight-pulse/`
@@ -85,12 +85,14 @@ The full state machine, liveness, race and invariant analysis is recorded in
 
 ```text
 contracts/freight_pulse.py          GenLayer Intelligent Contract, pinned runner
-tests/test_freight_pulse_direct.py  107 direct mode tests (100% passing)
+tests/test_freight_pulse_direct.py  120 direct mode tests (100% passing)
 tests/conftest.py                   Windows unlink workaround and fixtures
 scripts/deploy_studionet.py         resumable deploy, multi-signer seeding, evidence
 scripts/render_harbor_reel.py       synthesizes subtitled demo video and stereo audio
+scripts/verify_frontend_abi_parity.py AST ABI and response-field parity gate
+scripts/test_frontend_panels.mjs    frontend panel RPC and refundable_wei smoke test
 frontend/                           React, TypeScript, Vite, Tailwind bespoke Control Tower
-evidence/studionet_deployment.json  live 41 finalized transactions and 4-way sha256 identity
+evidence/studionet_deployment.json  live 37 finalized transactions and 4-way sha256 identity
 evidence/manifests/                 public telemetry manifests used by live audits
 docs/                               architecture, deployment, adversarial review, video
 ```

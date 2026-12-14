@@ -22,7 +22,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 from genlayer_py import create_account, create_client
 from genlayer_py.chains import studionet
-from genlayer_py.types.transactions import TransactionResult, TransactionStatus
+from genlayer_py.types.transactions import TransactionResult
+try:
+    from genlayer_py.types.transactions import ProtocolTransactionStatus as TransactionStatus
+except ImportError:
+    from genlayer_py.types.transactions import TransactionStatus
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -183,24 +187,33 @@ class Runner:
     def wait_final(self, tx_hash: str, timeout: int = 900) -> dict:
         deadline = time.time() + timeout
         last = None
+        polls = 0
         while time.time() < deadline:
             try:
                 last = self._call(self.client.get_transaction, tx_hash)
             except Exception as exc:
                 last = {"error": str(exc)}
-            status = normalize((last or {}).get("status_name") or (last or {}).get("status"))
+            status = normalize(
+                (last or {}).get("status_name")
+                or (last or {}).get("status")
+                or ((last or {}).get("lifecycle") or {}).get("state")
+            ).upper()
             if status == "FINALIZED":
                 return last
             if status in ("CANCELED", "VALIDATORS_TIMEOUT", "LEADER_TIMEOUT"):
                 return last
+            polls += 1
+            if polls % 6 == 0:
+                print(f"[wait] {str(tx_hash)[:14]}... status={status or (last or {}).get('error', '?')}", flush=True)
             time.sleep(5)
         raise TimeoutError(f"transaction {tx_hash} did not finalize: {last}")
 
     def summarize(self, label: str, tx_hash: str, receipt: dict, expected_error: bool = False) -> dict:
+        lifecycle_state = normalize((receipt.get("lifecycle") or {}).get("state")).upper()
         status = enum_name(
             TransactionStatus,
             receipt.get("status"),
-            normalize(receipt.get("status_name")),
+            normalize(receipt.get("status_name")) or lifecycle_state,
         )
         result = enum_name(
             TransactionResult,
@@ -220,9 +233,10 @@ class Runner:
                 execution_status = normalize(leader_result.get("status"))
                 payload = leader_result.get("payload")
                 execution_payload = str(payload)[:600] if payload is not None else ""
-        if execution_status == "return":
+        exec_name = normalize(receipt.get("txExecutionResultName"))
+        if execution_status == "return" or exec_name == "FINISHED_WITH_RETURN":
             execution = "FINISHED_WITH_RETURN"
-        elif execution_status in ("rollback", "error"):
+        elif execution_status in ("rollback", "error") or exec_name == "FINISHED_WITH_ERROR":
             execution = "FINISHED_WITH_ERROR"
         else:
             try:
@@ -257,13 +271,30 @@ class Runner:
 
     def send_write(self, function_name: str, args: list, account=None, value: int = 0) -> str:
         sender = account or self.main
+        fees = None
+        if hasattr(self.client, "estimate_transaction_fees_for_write"):
+            try:
+                fees = self._call(
+                    self.client.estimate_transaction_fees_for_write,
+                    self.address,
+                    function_name,
+                    account=sender,
+                    args=args,
+                    value=value,
+                )
+            except Exception:
+                fees = self._call(
+                    self.client.estimate_transaction_fees,
+                    {"execution_budget_per_round": 300_000_000_000_000, "rotations": [1]},
+                )
+        kwargs = {"account": sender, "args": args, "value": value}
+        if fees is not None:
+            kwargs["fees"] = fees
         tx_hash = self._call(
             self.client.write_contract,
             self.address,
             function_name,
-            account=sender,
-            args=args,
-            value=value,
+            **kwargs,
         )
         return tx_hash.hex() if hasattr(tx_hash, "hex") else str(tx_hash)
 
@@ -321,8 +352,8 @@ class Runner:
         w3 = self.client.w3
         nonce = self._call(w3.eth.get_transaction_count, self.main.address)
         pending = []
-        target_bal = 200_000_000_000_000  # 0.0002 GEN
-        threshold = 60_000_000_000_000
+        target_bal = 5_000_000_000_000_000  # 0.005 GEN
+        threshold = 2_000_000_000_000_000
         for role, account in roles:
             balance = self._call(self.client.get_balance, account.address)
             if balance >= threshold:
@@ -391,7 +422,14 @@ class Runner:
             print(f"[deploy] using checkpoint address {self.address}", flush=True)
             return
         print(f"[deploy] deploying FreightPulse to studionet from {self.main.address}...", flush=True)
-        tx_hash = self._call(self.client.deploy_contract, self.code, account=self.main, args=[])
+        deploy_kwargs = {"account": self.main, "args": []}
+        if hasattr(self.client, "estimate_transaction_fees"):
+            self._call(self.client.initialize_consensus_smart_contract)
+            deploy_kwargs["fees"] = self._call(
+                self.client.estimate_transaction_fees,
+                {"execution_budget_per_round": 500_000_000_000_000, "rotations": [1]},
+            )
+        tx_hash = self._call(self.client.deploy_contract, self.code, **deploy_kwargs)
         tx_hash = tx_hash.hex() if hasattr(tx_hash, "hex") else str(tx_hash)
         receipt = self.wait_final(tx_hash, timeout=1200)
         record = self.summarize("deploy FreightPulse", tx_hash, receipt)
@@ -470,13 +508,11 @@ class Runner:
             return int(self.state["shipments"][key])
         chain_now = self.chain_now()
         deadline = deadline_absolute or (chain_now + deadline_seconds)
-        tx = self.client.write_contract(
-            self.address,
+        tx_hash = self.send_write(
             "create_shipment_order",
+            [bol, route, max_temp, max_transit_hours, fee, bond, deadline],
             account=shipper,
-            args=[bol, route, max_temp, max_transit_hours, fee, bond, deadline],
         )
-        tx_hash = tx.hex() if hasattr(tx, "hex") else str(tx)
         receipt = self.wait_final(tx_hash)
         record = self.summarize(f"create {key}", tx_hash, receipt)
         if record["execution_result"] != "FINISHED_WITH_RETURN":
@@ -509,7 +545,7 @@ class Runner:
                 fee=185_000 * FPT,
                 bond=25_000,
                 manifest=f"{RAW_BASE}gva-sin-biologics.txt",
-                thermal=f"{RAW_BASE}gva-sin-biologics.txt",
+                thermal=f"{RAW_BASE}gva-sin-thermal.txt",
             ),
             dict(
                 key="rtm_tyo_photoresist",
@@ -521,7 +557,7 @@ class Runner:
                 fee=240_000 * FPT,
                 bond=30_000,
                 manifest=f"{RAW_BASE}rtm-tyo-photoresist.txt",
-                thermal=f"{RAW_BASE}rtm-tyo-photoresist.txt",
+                thermal=f"{RAW_BASE}rtm-tyo-thermal.txt",
             ),
             dict(
                 key="osl_nyc_seafood",
@@ -533,7 +569,7 @@ class Runner:
                 fee=150_000 * FPT,
                 bond=20_000,
                 manifest=f"{RAW_BASE}osl-nyc-seafood.txt",
-                thermal=f"{RAW_BASE}osl-nyc-seafood.txt",
+                thermal=f"{RAW_BASE}osl-nyc-thermal.txt",
             ),
             dict(
                 key="gva_dxb_mutual",
@@ -556,8 +592,8 @@ class Runner:
                 transit=26,
                 fee=95_000 * FPT,
                 bond=15_000,
-                manifest="https://raw.githubusercontent.com/richeroveis/freight-pulse/main/evidence/manifests/unavailable-source-404.txt",
-                thermal=f"{RAW_BASE}lax-bcn-aerospace.txt",
+                manifest=f"{RAW_BASE}lax-bcn-aerospace.txt",
+                thermal="https://raw.githubusercontent.com/richeroveis/freight-pulse/main/evidence/manifests/unavailable-thermal-404.txt",
             ),
         ]
         for item in plan:
@@ -602,15 +638,25 @@ class Runner:
         for label, tx_hash in accept_jobs:
             self.await_write(label, tx_hash)
 
-        # Customs Challenger bond deposit on rtm_tyo_photoresist
+        # Customs Challenger bond deposit #1 + overlapping soft-fail on rtm_tyo_photoresist
         rtm_id = id_map["rtm_tyo_photoresist"]
-        if self.status(rtm_id).get("challenger") == ZERO:
+        carrier_dxb = accounts["carrier_dxb"]
+        if not self.status(rtm_id).get("challenge_open") and not any(
+            r.get("label") == "deposit challenge bond #1" for r in self.state.get("transactions", [])
+        ):
             self.write(
-                "deposit challenge bond",
+                "deposit challenge bond #1",
                 "deposit_challenge_bond",
-                [rtm_id, "Thermal breach detected at customs entry"],
-                account=accounts["carrier_dxb"],
+                [rtm_id, "Thermal breach check #1", f"{RAW_BASE}rtm-tyo-photoresist.txt", f"{RAW_BASE}rtm-tyo-thermal.txt"],
+                account=carrier_dxb,
                 value=30_000,
+            )
+            self.write(
+                "soft-fail overlapping challenge bond",
+                "deposit_challenge_bond",
+                [rtm_id, "Overlapping challenge", f"{RAW_BASE}rtm-tyo-photoresist.txt", f"{RAW_BASE}rtm-tyo-thermal.txt"],
+                account=carrier_dxb,
+                value=5_000,
             )
 
         submit_jobs = []
@@ -650,6 +696,26 @@ class Runner:
                 audit_jobs.append((label, self.send_write("audit_shipment_fulfilment_live", [id_map[key]], actor)))
         for label, tx_hash in audit_jobs:
             self.await_write(label, tx_hash)
+
+        # Challenge #2 -> Re-audit #2 on rtm_tyo_photoresist (proving challenge -> re-audit -> challenge again)
+        if not any(r.get("label") == "deposit challenge bond #2" for r in self.state.get("transactions", [])):
+            self.write(
+                "deposit challenge bond #2",
+                "deposit_challenge_bond",
+                [rtm_id, "Follow-up challenge #2 after re-audit", f"{RAW_BASE}rtm-tyo-photoresist.txt", f"{RAW_BASE}rtm-tyo-thermal.txt"],
+                account=carrier_dxb,
+                value=30_000,
+            )
+            self.write(
+                "re-audit rtm_tyo #2",
+                "verify_cold_chain_delivery",
+                [rtm_id],
+                account=accounts["carrier_gva"],
+            )
+            ref_dxb = self.read("get_refundable_balance", [carrier_dxb.address])
+            print(f"[challenge_cycle] carrier_dxb refundable_wei after challenge->reaudit->challenge->reaudit: {ref_dxb}", flush=True)
+            if int(ref_dxb.get("refundable_wei", 0)) >= 5_000:
+                self.write("withdraw challenger overlapping refund", "withdraw_refund", [5_000], account=carrier_dxb)
 
         # Claim settlements
         claim_plan = [
@@ -838,8 +904,11 @@ class Runner:
 def preflight() -> None:
     for name, url in [
         ("gva", f"{RAW_BASE}gva-sin-biologics.txt"),
+        ("gva_t", f"{RAW_BASE}gva-sin-thermal.txt"),
         ("rtm", f"{RAW_BASE}rtm-tyo-photoresist.txt"),
+        ("rtm_t", f"{RAW_BASE}rtm-tyo-thermal.txt"),
         ("osl", f"{RAW_BASE}osl-nyc-seafood.txt"),
+        ("osl_t", f"{RAW_BASE}osl-nyc-thermal.txt"),
         ("lax", f"{RAW_BASE}lax-bcn-aerospace.txt"),
     ]:
         ok, status = http_ok(url)

@@ -10,6 +10,7 @@ export type Band =
 export type ShipmentStatus =
   | "OPEN"
   | "CARRIER_ACCEPTED"
+  | "CHALLENGED"
   | "MANIFEST_SUBMITTED"
   | "AUDIT_IN_PROGRESS"
   | "AUDIT_VERIFIED"
@@ -42,6 +43,9 @@ export interface Shipment {
   target_integrity_bps?: number;
   challenger?: string;
   challenge_bond?: number;
+  challenge_open?: boolean;
+  challenge_manifest_url?: string;
+  challenge_thermal_log_url?: string;
   customs_dispute_active?: boolean;
   settleable?: boolean;
   accepted_at: number;

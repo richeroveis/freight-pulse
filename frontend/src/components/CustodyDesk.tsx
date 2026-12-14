@@ -1,10 +1,15 @@
 import { useState } from "react";
-import { Coins, ShieldCheck, Wallet, ArrowDownRight, RefreshCw, AlertCircle, CheckCircle2, Lock } from "lucide-react";
+import { Coins, ShieldCheck, Wallet, ArrowDownRight, RefreshCw, CheckCircle2, Lock } from "lucide-react";
 import type { VaultInvariants } from "../types";
 import { Panel, SectionTitle } from "./ui";
 import { formatFpt, shortAddress } from "../lib/format";
 import { publicClient, walletClient, type WalletSession } from "../lib/wallet";
 import { CONTRACT_ADDRESS } from "../config";
+import {
+  fetchRefundableBalance,
+  submitClaimRefundableBalance,
+  submitWithdrawRefund,
+} from "../lib/panels";
 
 interface CustodyDeskProps {
   invariants: VaultInvariants;
@@ -15,6 +20,7 @@ interface CustodyDeskProps {
 export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps) {
   const [queryAddress, setQueryAddress] = useState(session?.address || "");
   const [refundableBalance, setRefundableBalance] = useState<number | null>(null);
+  const [partialAmount, setPartialAmount] = useState("");
   const [lastRejection, setLastRejection] = useState<string | null>(null);
   const [loadingRefund, setLoadingRefund] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -26,18 +32,9 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
     setTxMessage(null);
     try {
       const client = publicClient();
-      const balRaw = await client.readContract({
-        address: CONTRACT_ADDRESS,
-        functionName: "get_refundable_balance",
-        args: [addrToCheck],
-      });
-      const rejRaw = await client.readContract({
-        address: CONTRACT_ADDRESS,
-        functionName: "get_last_payable_rejection",
-        args: [addrToCheck],
-      });
-      setRefundableBalance(Number(balRaw));
-      setLastRejection(String(rejRaw || ""));
+      const res = await fetchRefundableBalance(client, CONTRACT_ADDRESS, addrToCheck);
+      setRefundableBalance(res.refundableWei);
+      setLastRejection(res.lastRejection);
     } catch (err) {
       console.error(err);
       setRefundableBalance(0);
@@ -47,20 +44,36 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
     }
   }
 
+  async function handlePartialWithdraw() {
+    if (!session) return;
+    const amt = Number(partialAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setTxMessage("Enter a valid positive wei amount to withdraw.");
+      return;
+    }
+    setActionBusy(true);
+    setTxMessage(null);
+    try {
+      const client = walletClient(session);
+      const txHash = await submitWithdrawRefund(client as any, CONTRACT_ADDRESS, amt);
+      setTxMessage(`Partial withdraw_refund(${amt}) submitted: ${shortAddress(txHash)}.`);
+      await checkRefundable(session.address);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setTxMessage(err instanceof Error ? err.message : "Failed to withdraw refund");
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   async function handleClaimRefund() {
     if (!session) return;
     setActionBusy(true);
     setTxMessage(null);
     try {
       const client = walletClient(session);
-      const tx = await client.writeContract({
-        address: CONTRACT_ADDRESS,
-        functionName: "claim_refundable_balance",
-        args: [],
-        value: 0n,
-      });
-      const txHash = typeof tx === "object" && tx !== null && "hash" in tx ? (tx as any).hash : String(tx);
-      setTxMessage(`Claim submitted: ${shortAddress(txHash)}. Awaiting finalization...`);
+      const txHash = await submitClaimRefundableBalance(client as any, CONTRACT_ADDRESS);
+      setTxMessage(`Full claim_refundable_balance submitted: ${shortAddress(txHash)}.`);
       await checkRefundable(session.address);
       if (onRefresh) onRefresh();
     } catch (err) {
@@ -98,9 +111,7 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
       />
 
       <div className="p-5 space-y-6">
-        {/* Dual Domain Columns */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Domain A: FPT Cargo Escrow */}
           <div className="rounded-xl border border-rail/80 bg-bridge/40 p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-rail/40 pb-2.5">
               <div className="flex items-center gap-2">
@@ -135,7 +146,6 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
             </p>
           </div>
 
-          {/* Domain B: Native GEN Bonds */}
           <div className="rounded-xl border border-rail/80 bg-bridge/40 p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-rail/40 pb-2.5">
               <div className="flex items-center gap-2">
@@ -175,7 +185,6 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
           </div>
         </div>
 
-        {/* EOA Soft-Fail Refund & Native Dispatch Bay */}
         <div className="rounded-xl border border-rail/70 bg-bridge/30 p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-rail/40 pb-2.5">
             <div className="flex items-center gap-2">
@@ -185,7 +194,7 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
             <span className="text-[11px] text-mist">Dispatched via IEoaRecipient.emit_transfer</span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-1">
             <div className="md:col-span-2 flex gap-2">
               <input
                 type="text"
@@ -205,15 +214,34 @@ export function CustodyDesk({ invariants, session, onRefresh }: CustodyDeskProps
               </button>
             </div>
 
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="1"
+                value={partialAmount}
+                onChange={(e) => setPartialAmount(e.target.value)}
+                placeholder="Partial wei"
+                className="w-full rounded-lg border border-rail bg-black/40 px-3 py-2 font-mono text-xs text-white placeholder:text-mist/50 focus:border-amber focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handlePartialWithdraw}
+                disabled={actionBusy || !session || !partialAmount}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal/40 bg-teal/15 px-3 py-2 text-xs font-semibold text-teal hover:bg-teal/25 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                Withdraw
+              </button>
+            </div>
+
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={handleClaimRefund}
                 disabled={actionBusy || !session || refundableBalance === 0 || refundableBalance === null}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-teal/90 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-teal/90 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ArrowDownRight size={14} />
-                Claim Native GEN
+                Claim Full GEN
               </button>
             </div>
           </div>

@@ -172,7 +172,7 @@ def render_frame(t: float) -> Image.Image:
         draw.text((340, 350), "• 100% Fail-Closed Enforcement (Rule 4, 6, 9)", font=F_BODY, fill=TEAL)
         draw.text((340, 390), "• Strict Asset-Domain Separation: FPT Escrow vs Native GEN", font=F_BODY, fill=AMBER)
         draw.text((340, 430), "• Native EOA Dispatch via IEoaRecipient (0 wei Stranded)", font=F_BODY, fill=AMBER)
-        draw.text((340, 490), "Contract: 0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD", font=F_MONO, fill=MIST)
+        draw.text((340, 490), "Contract: 0x093293D376194C1DC4bC35C3f83aFb523cD47d3d", font=F_MONO, fill=MIST)
 
     elif t < 8.5:
         # Scene 2: Domain Separation
@@ -333,10 +333,10 @@ def render_frame(t: float) -> Image.Image:
         draw.text((140, 170), "4-Way SHA-256 Byte-Identity Verification", font=T_MED, fill=WHITE)
 
         hashes = [
-            ("Local Contract File:", "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229"),
-            ("Git Blob at HEAD:    ", "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229"),
-            ("Deploy Payload:      ", "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229"),
-            ("On-Chain gen_getCode:", "4bb5347c8bfb61cb791e53716fa07322c3cc64dfb7e503f427ddec40c8d9a229"),
+            ("Local Contract File:", "d80750c39cdbbd496161a991d4779d55f3b241cd2ed2b150e1cb3f17aad0c20e"),
+            ("Git Blob at HEAD:    ", "d80750c39cdbbd496161a991d4779d55f3b241cd2ed2b150e1cb3f17aad0c20e"),
+            ("Deploy Payload:      ", "d80750c39cdbbd496161a991d4779d55f3b241cd2ed2b150e1cb3f17aad0c20e"),
+            ("On-Chain gen_getCode:", "d80750c39cdbbd496161a991d4779d55f3b241cd2ed2b150e1cb3f17aad0c20e"),
         ]
         hy = 230
         for label, h in hashes:
@@ -353,7 +353,7 @@ def render_frame(t: float) -> Image.Image:
         draw.rounded_rectangle([(250, 150), (1030, 560)], radius=12, fill=DECK, outline=TEAL, width=2)
         draw.text((300, 190), "FREIGHTPULSE MILESTONE v1", font=T_LARGE, fill=TEAL)
         draw.text((300, 250), "GenLayer Studionet Contract:", font=T_SUB, fill=WHITE)
-        draw.text((300, 285), "0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD", font=F_MONO_BOLD, fill=ICE)
+        draw.text((300, 285), "0x093293D376194C1DC4bC35C3f83aFb523cD47d3d", font=F_MONO_BOLD, fill=ICE)
         draw.text((300, 335), "Live Control Tower DApp:", font=T_SUB, fill=WHITE)
         draw.text((300, 370), "https://richeroveis.github.io/freight-pulse/", font=F_MONO_BOLD, fill=AMBER)
         draw.text((300, 420), "GitHub Source & Audit Reports:", font=T_SUB, fill=WHITE)

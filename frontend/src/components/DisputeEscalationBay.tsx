@@ -1,10 +1,16 @@
 import { useState } from "react";
-import { Handshake, Scale, ShieldAlert, ArrowRight, CheckCircle2, AlertTriangle, Send } from "lucide-react";
+import { Handshake, Scale, ShieldAlert, CheckCircle2, AlertTriangle, Send, RefreshCw } from "lucide-react";
 import type { Shipment } from "../types";
 import { Panel, SectionTitle } from "./ui";
 import { formatFpt, shortAddress } from "../lib/format";
 import { walletClient, type WalletSession } from "../lib/wallet";
 import { CONTRACT_ADDRESS } from "../config";
+import {
+  submitChallengeBond,
+  submitMutualReleaseCoSign,
+  submitReAuditVerification,
+  validateDistinctEvidenceUrls,
+} from "../lib/panels";
 
 interface DisputeEscalationBayProps {
   shipment: Shipment | undefined;
@@ -15,7 +21,9 @@ interface DisputeEscalationBayProps {
 export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEscalationBayProps) {
   const [shipperBps, setShipperBps] = useState(5000);
   const [carrierBps, setCarrierBps] = useState(5000);
-  const [disputeUrl, setDisputeUrl] = useState("");
+  const [disputeReason, setDisputeReason] = useState("");
+  const [manifestUrl, setManifestUrl] = useState("");
+  const [thermalLogUrl, setThermalLogUrl] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [txMessage, setTxMessage] = useState<string | null>(null);
 
@@ -44,14 +52,13 @@ export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEs
     setTxMessage(null);
     try {
       const client = walletClient(session);
-      const tx = await client.writeContract({
-        address: CONTRACT_ADDRESS,
-        functionName: "co_sign_settlement_split",
-        args: [shipment.shipment_id, shipperBps, carrierBps],
-        value: 0n,
-      });
-      const txHash = typeof tx === "object" && tx !== null && "hash" in tx ? (tx as any).hash : String(tx);
-      setTxMessage(`Co-sign transaction submitted: ${shortAddress(txHash)}. Awaiting finalization...`);
+      const txHash = await submitMutualReleaseCoSign(
+        client as any,
+        CONTRACT_ADDRESS,
+        shipment.shipment_id,
+        carrierBps,
+      );
+      setTxMessage(`Co-sign propose_mutual_release submitted: ${shortAddress(txHash)}. Awaiting finalization...`);
       if (onRefresh) onRefresh();
     } catch (err) {
       setTxMessage(err instanceof Error ? err.message : "Failed to co-sign split");
@@ -61,19 +68,27 @@ export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEs
   }
 
   async function handleRaiseDispute() {
-    if (!session || !shipment || !disputeUrl) return;
+    if (!session || !shipment) return;
+    const urlCheck = validateDistinctEvidenceUrls(manifestUrl, thermalLogUrl);
+    if (!urlCheck.ok) {
+      setTxMessage(urlCheck.error);
+      return;
+    }
     setActionBusy(true);
     setTxMessage(null);
     try {
       const client = walletClient(session);
-      const tx = await client.writeContract({
-        address: CONTRACT_ADDRESS,
-        functionName: "raise_customs_manifest_dispute",
-        args: [shipment.shipment_id, disputeUrl],
-        value: 10000n, // 10,000 wei challenger bond
-      });
-      const txHash = typeof tx === "object" && tx !== null && "hash" in tx ? (tx as any).hash : String(tx);
-      setTxMessage(`Dispute challenge submitted with 10,000 wei bond: ${shortAddress(txHash)}`);
+      const bondWei = BigInt(Math.max(1000, shipment.required_carrier_bond || 10000));
+      const txHash = await submitChallengeBond(
+        client as any,
+        CONTRACT_ADDRESS,
+        shipment.shipment_id,
+        disputeReason,
+        manifestUrl,
+        thermalLogUrl,
+        bondWei,
+      );
+      setTxMessage(`Challenge deposit_challenge_bond submitted (${bondWei.toString()} wei): ${shortAddress(txHash)}`);
       if (onRefresh) onRefresh();
     } catch (err) {
       setTxMessage(err instanceof Error ? err.message : "Failed to submit challenge");
@@ -82,8 +97,30 @@ export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEs
     }
   }
 
+  async function handleReAudit() {
+    if (!session || !shipment) return;
+    setActionBusy(true);
+    setTxMessage(null);
+    try {
+      const client = walletClient(session);
+      const txHash = await submitReAuditVerification(
+        client as any,
+        CONTRACT_ADDRESS,
+        shipment.shipment_id,
+      );
+      setTxMessage(`Re-audit verify_cold_chain_delivery submitted: ${shortAddress(txHash)}.`);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setTxMessage(err instanceof Error ? err.message : "Failed to trigger re-audit");
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   const isMutualSettled = shipment.fulfilment_band === "MUTUAL_RELEASE_CO_SIGNED";
-  const hasDispute = shipment.customs_dispute_active;
+  const hasDispute = Boolean(shipment.challenge_open || (shipment.challenge_bond ?? 0) > 0 || shipment.status === "CHALLENGED");
+  const urlValidation = validateDistinctEvidenceUrls(manifestUrl, thermalLogUrl);
+  const canChallenge = Boolean(session && urlValidation.ok && !hasDispute && shipment.status !== "SETTLED" && shipment.status !== "RECLAIMED");
 
   return (
     <Panel className="border-rail/80 bg-deck/90">
@@ -111,14 +148,13 @@ export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEs
 
       <div className="p-5 space-y-6">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Section A: 2-Party Mutual Co-Sign Bay */}
           <div className="rounded-xl border border-rail/70 bg-bridge/30 p-4 space-y-4">
             <div className="flex items-center justify-between border-b border-rail/40 pb-2.5">
               <div className="flex items-center gap-2">
                 <Handshake size={16} className="text-ice" />
                 <span className="text-xs font-semibold uppercase tracking-wider text-white">2-Party Mutual Settlement</span>
               </div>
-              <span className="text-[11px] text-mist">Shipper + Carrier Co-Signing</span>
+              <span className="text-[11px] text-mist">propose_mutual_release</span>
             </div>
 
             <p className="text-xs text-mist">
@@ -168,50 +204,77 @@ export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEs
             </button>
           </div>
 
-          {/* Section B: Port Customs Dispute Escalation */}
           <div className="rounded-xl border border-rail/70 bg-bridge/30 p-4 space-y-4">
             <div className="flex items-center justify-between border-b border-rail/40 pb-2.5">
               <div className="flex items-center gap-2">
                 <Scale size={16} className="text-amber" />
-                <span className="text-xs font-semibold uppercase tracking-wider text-white">Customs Manifest Dispute Escalation</span>
+                <span className="text-xs font-semibold uppercase tracking-wider text-white">Dual-Source Dispute & Re-Audit</span>
               </div>
-              <span className="text-[11px] text-amber font-mono">10,000 wei Bond</span>
+              <span className="text-[11px] text-amber font-mono">{(shipment.required_carrier_bond || 10000).toLocaleString()} wei Bond</span>
             </div>
 
             <p className="text-xs text-mist">
-              If port authorities or third parties contest carrier customs clearance, an adversarial challenge can be filed with an attached native GEN challenge bond.
+              Submitting a challenge requires distinct public HTTPS URLs for BOTH the Customs Manifest and Cold-Chain Thermal Telemetry.
             </p>
 
             {hasDispute ? (
-              <div className="rounded-lg border border-coral/40 bg-coral/10 p-3 text-xs space-y-1.5">
+              <div className="rounded-lg border border-coral/40 bg-coral/10 p-3 text-xs space-y-2.5">
                 <div className="flex items-center gap-2 text-coral font-semibold">
-                  <AlertTriangle size={15} /> Active Dispute Pending Re-Evaluation
+                  <AlertTriangle size={15} /> Active Challenge Pending Re-Audit
                 </div>
                 <div className="text-[11px] text-mist">
                   Challenger: <span className="font-mono text-white">{shortAddress(shipment.challenger || "")}</span>
                   <br />
-                  Bond Staked: <span className="font-mono text-white">{shipment.challenge_bond?.toLocaleString() || "10,000"} wei</span>
+                  Bond Staked: <span className="font-mono text-white">{(shipment.challenge_bond ?? 0).toLocaleString()} wei</span>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleReAudit}
+                  disabled={actionBusy || !session}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-amber text-slate-950 px-4 py-2 text-xs font-semibold hover:bg-amber/90 transition disabled:opacity-40"
+                >
+                  <RefreshCw size={14} />
+                  Run Dual-Source Re-Audit (verify_cold_chain_delivery)
+                </button>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <input
                   type="text"
-                  value={disputeUrl}
-                  onChange={(e) => setDisputeUrl(e.target.value)}
-                  placeholder="URL of contradictory customs seizure or notice..."
-                  className="w-full rounded-lg border border-rail bg-black/40 px-3 py-2 font-mono text-xs text-white placeholder:text-mist/50 focus:border-amber focus:outline-none"
-                  disabled={shipment.status === "SETTLED"}
+                  value={disputeReason}
+                  onChange={(e) => setDisputeReason(e.target.value)}
+                  placeholder="Dispute reason (e.g. Customs hold or thermal excursion)..."
+                  className="w-full rounded-lg border border-rail bg-black/40 px-3 py-2 text-xs text-white placeholder:text-mist/50 focus:border-amber focus:outline-none"
+                  disabled={shipment.status === "SETTLED" || shipment.status === "RECLAIMED"}
                 />
+                <input
+                  type="url"
+                  value={manifestUrl}
+                  onChange={(e) => setManifestUrl(e.target.value)}
+                  placeholder="Required manifest_url (https://...)"
+                  className="w-full rounded-lg border border-rail bg-black/40 px-3 py-2 font-mono text-xs text-white placeholder:text-mist/50 focus:border-amber focus:outline-none"
+                  disabled={shipment.status === "SETTLED" || shipment.status === "RECLAIMED"}
+                />
+                <input
+                  type="url"
+                  value={thermalLogUrl}
+                  onChange={(e) => setThermalLogUrl(e.target.value)}
+                  placeholder="Required distinct thermal_log_url (https://...)"
+                  className="w-full rounded-lg border border-rail bg-black/40 px-3 py-2 font-mono text-xs text-white placeholder:text-mist/50 focus:border-amber focus:outline-none"
+                  disabled={shipment.status === "SETTLED" || shipment.status === "RECLAIMED"}
+                />
+                {!urlValidation.ok && (manifestUrl || thermalLogUrl) && (
+                  <p className="text-[11px] text-coral">{urlValidation.error}</p>
+                )}
 
                 <button
                   type="button"
                   onClick={handleRaiseDispute}
-                  disabled={actionBusy || !session || !disputeUrl || shipment.status === "SETTLED"}
+                  disabled={actionBusy || !canChallenge}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-amber text-slate-950 px-4 py-2.5 text-xs font-semibold hover:bg-amber/90 transition disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <ShieldAlert size={14} />
-                  Stake 10,000 wei & Escalate Dispute
+                  Stake Bond & Escalate Dispute
                 </button>
               </div>
             )}
@@ -219,7 +282,7 @@ export function DisputeEscalationBay({ shipment, session, onRefresh }: DisputeEs
             <div className="text-[11px] text-mist space-y-1">
               <span className="font-medium text-white">Challenge Bond Routing Guarantee:</span>
               <p>
-                100% of the challenge bond is conserved. If the challenge succeeds, the bond is refunded with penalty awards. If rejected, it routes to the honest party.
+                100% of every challenge bond is conserved and accumulated in refundable_balances without overwriting prior bonds.
               </p>
             </div>
           </div>

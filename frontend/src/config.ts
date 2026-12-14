@@ -1,5 +1,5 @@
 export const CONTRACT_ADDRESS = (import.meta.env.VITE_CONTRACT_ADDRESS ||
-  "0x078985E4C7Ed4C944834eDaf0e9d89c9D28975BD") as `0x${string}`;
+  "0x093293D376194C1DC4bC35C3f83aFb523cD47d3d") as `0x${string}`;
 
 export const STUDIONET_RPC =
   import.meta.env.VITE_STUDIONET_RPC || "https://studio.genlayer.com/api";

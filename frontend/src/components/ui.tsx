@@ -13,6 +13,7 @@ const TONE_CLASSES: Record<string, string> = {
 const STATUS_TONE: Record<ShipmentStatus, string> = {
   OPEN: "border-ice/30 bg-ice/5 text-ice",
   CARRIER_ACCEPTED: "border-teal/30 bg-teal/5 text-teal",
+  CHALLENGED: "border-coral/50 bg-coral/10 text-coral",
   MANIFEST_SUBMITTED: "border-amber/30 bg-amber/5 text-amber",
   AUDIT_IN_PROGRESS: "border-amber/50 bg-amber/10 text-amber",
   AUDIT_VERIFIED: "border-ice/50 bg-ice/10 text-ice",
@@ -23,6 +24,7 @@ const STATUS_TONE: Record<ShipmentStatus, string> = {
 const STATUS_LABEL: Record<ShipmentStatus, string> = {
   OPEN: "OPEN",
   CARRIER_ACCEPTED: "CARRIER LOCKED",
+  CHALLENGED: "CHALLENGED",
   MANIFEST_SUBMITTED: "MANIFEST IN",
   AUDIT_IN_PROGRESS: "AUDITING",
   AUDIT_VERIFIED: "VERIFIED",
