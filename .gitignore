@@ -5,6 +5,7 @@
 
 # python
 .venv/
+.venv-deploy/
 venv/
 __pycache__/
 .pytest_cache/

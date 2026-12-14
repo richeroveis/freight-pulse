@@ -1,0 +1,11 @@
+FREIGHT PULSE COLD-CHAIN THERMAL TELEMETRY LOG
+Bill of Lading: BOL-GVA-SIN-77
+Logger Device: Sensitech TempTale 4, serial TT4-99120
+Calibration Certificate: ISO-17025-CH-2026-4412
+Sampling Interval: 300 seconds
+Minimum recorded temperature: 2.1 C
+Peak cargo temperature: 2.4 C
+Transit time: 16.2 h
+Thermal Excursion Count: 0
+Logger Seal Status: INTACT
+Telemetry Checksum: sha256:gva-sin-tt4-99120-ok

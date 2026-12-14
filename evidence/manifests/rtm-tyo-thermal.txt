@@ -1,0 +1,11 @@
+FREIGHT PULSE COLD-CHAIN THERMAL TELEMETRY LOG
+Bill of Lading: BOL-RTM-TYO-42
+Logger Device: Tive Solo 5G, serial TV-44219
+Calibration Certificate: ISO-17025-NL-2026-7719
+Sampling Interval: 300 seconds
+Minimum recorded temperature: 3.8 C
+Peak cargo temperature: 6.1 C
+Transit time: 34.5 h
+Thermal Excursion Count: 0
+Logger Seal Status: INTACT
+Telemetry Checksum: sha256:rtm-tyo-tv-44219-ok

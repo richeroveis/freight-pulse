@@ -1,0 +1,11 @@
+FREIGHT PULSE COLD-CHAIN THERMAL TELEMETRY LOG
+Bill of Lading: BOL-OSL-NYC-19
+Logger Device: Emerson GO Real-Time 4G, serial EM-77310
+Calibration Certificate: ISO-17025-NO-2026-1190
+Sampling Interval: 300 seconds
+Minimum recorded temperature: 1.2 C
+Peak cargo temperature: 6.8 C
+Transit time: 20.4 h
+Thermal Excursion Count: 4 (compressor alarm)
+Logger Seal Status: INTACT
+Telemetry Checksum: sha256:osl-nyc-em-77310-breach

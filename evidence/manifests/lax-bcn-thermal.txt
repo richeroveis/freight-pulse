@@ -1,0 +1,11 @@
+FREIGHT PULSE COLD-CHAIN THERMAL TELEMETRY LOG
+Bill of Lading: BOL-LAX-BCN-55
+Logger Device: Controlant CO 4G, serial CA-31008
+Calibration Certificate: ISO-17025-US-2026-5520
+Sampling Interval: 300 seconds
+Minimum recorded temperature: 2.9 C
+Peak cargo temperature: 4.3 C
+Transit time: 24.1 h
+Thermal Excursion Count: 0
+Logger Seal Status: INTACT
+Telemetry Checksum: sha256:lax-bcn-ca-31008-ok
